@@ -18,6 +18,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -66,10 +67,7 @@ func (m model) availWidth() int { return maxInt(10, m.gridWidth()-2) }
 func (m model) colWidths() []int {
 	widths := make([]int, len(m.cols))
 	for i, c := range m.cols {
-		widths[i] = width(clean(c.Name))
-		if contains(m.pk, c.Name) {
-			widths[i]++
-		}
+		widths[i] = width(clean(c.Name)) + width(m.headerMarks(c))
 	}
 	for _, row := range m.rows {
 		for i, v := range row.Cells {
@@ -218,6 +216,12 @@ func (m model) mode() string {
 		return "DDL"
 	case dlgSave:
 		return "SAVE"
+	case dlgMultiline:
+		return "EDIT"
+	case dlgBlob:
+		return "BLOB"
+	case dlgNewTable:
+		return "NEW TABLE"
 	}
 	if m.focus == focusTables {
 		if m.filtering {
@@ -282,7 +286,16 @@ func (m model) viewStatusBar() string {
 		msgW := minInt(width(clean(msg)), maxInt(10, m.width-width(badge)-2))
 		right = msgStyle.Render(fit(clean(msg), msgW) + " ")
 	}
-	if room := m.width - width(badge) - width(right); width(mid) > room {
+	room := m.width - width(badge) - width(right)
+	if a := m.sort.arrow(m.sort.Column); a != "" && m.focus == focusGrid && m.loaded {
+		// The header shows the sort too, so it must not displace other
+		// information; it helps when the sorted column is scrolled away.
+		s := gl.Dot + " sort " + clean(m.sort.Column) + " " + a + " "
+		if width(mid)+width(s) <= room {
+			mid += st.bar.Render(s)
+		}
+	}
+	if width(mid) > room {
 		plain := " " + strings.Join(info, " "+gl.Dot+" ") + " "
 		mid = st.bar.Render(fit(plain, maxInt(0, room-1)) + " ")
 		if room <= 1 {
@@ -309,14 +322,16 @@ func (m model) viewKeyHints() string {
 		s = "" // dialogs show their own keys
 	case m.focus == focusTables && m.filtering:
 		s = keyHints("type", "filter", gl.ArrowsUD, "move", "enter", "done", "esc", "clear")
+	case m.focus == focusTables && m.readonly:
+		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "/", "filter", "?", "help", "D", "DDL", "tab", "data", "r", "refresh", "q", "quit")
 	case m.focus == focusTables:
-		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "/", "filter", "D", "DDL", "tab", "data", "r", "refresh", "t", "theme", "?", "help", "q", "quit")
+		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "n", "new table", "/", "filter", "?", "help", "D", "DDL", "tab", "data", "r", "refresh", "q", "quit")
 	case m.readOnlyReason() != "":
-		s = keyHints(gl.Arrows, "move", "/", "search", "< >", "page", "D", "DDL",
-			"tab", "tables", "z", "zebra", "?", "help", "q", "quit")
+		s = keyHints(gl.Arrows, "move", "/", "search", "s", "sort", "?", "help", "< >", "page", "D", "DDL",
+			"tab", "tables", "z", "zebra", "q", "quit")
 	default:
-		s = keyHints(gl.Arrows, "move", "enter", "edit", "a", "add", "d", "delete", "/", "search", "< >", "page",
-			"D", "DDL", "tab", "tables", "z", "zebra", "?", "help", "q", "quit")
+		s = keyHints(gl.Arrows, "move", "enter", "edit", "a", "add", "d", "delete", "s", "sort", "/", "search", "?", "help", "< >", "page",
+			"D", "DDL", "tab", "tables", "q", "quit")
 	}
 	return padLine(s, m.width)
 }
@@ -372,7 +387,7 @@ func (m model) viewTablePane() string {
 
 	if m.filterLines() > 0 {
 		fi := m.filterInput
-		fi.Width = maxInt(1, iw-4)
+		sizeInput(&fi, iw-4)
 		prompt := st.muted.Render(" / ")
 		if m.filtering {
 			prompt = st.accent.Render(" / ")
@@ -464,17 +479,10 @@ func (m model) viewGridPane() string {
 	var hdr, rule []string
 	for _, ci := range vis {
 		c := m.cols[ci]
-		name := c.Name
-		if contains(m.pk, name) {
-			name += "*"
-		}
 		// The current column's name is underlined (text only, not the
 		// padding), so the column is visible even when the cursor row is
 		// scrolled out of view.
-		label := clean(name)
-		if width(label) > widths[ci] {
-			label = fit(label, widths[ci])
-		}
+		label := m.headerLabel(c, widths[ci])
 		pad := strings.Repeat(" ", widths[ci]-width(label))
 		hs := st.header
 		if ci == m.colCur && focused {
@@ -603,8 +611,23 @@ func (m model) viewDialog() string {
 		return m.viewDDL()
 	case dlgSave:
 		return m.viewSave()
+	case dlgMultiline:
+		return m.viewMultiline()
+	case dlgBlob:
+		return m.viewBlob()
+	case dlgNewTable:
+		return m.viewNewTable()
 	}
 	return ""
+}
+
+// sizeInput sets the width of the copy that is drawn. The input itself has no
+// width, so the copy must scroll to the cursor for a long value.
+func sizeInput(ti *textinput.Model, w int) {
+	p := ti.Position()
+	ti.Width = maxInt(1, w)
+	ti.CursorEnd() // without this step the old visible part, the whole value, stays
+	ti.SetCursor(p)
 }
 
 // inputLine renders a text input view behind an accent prompt.
@@ -647,7 +670,7 @@ func (m model) viewEdit() string {
 	iw := w - 4
 	c := m.cols[m.colCur]
 	ti := m.input
-	ti.Width = maxInt(1, iw-3)
+	sizeInput(&ti, iw-3)
 	body := []string{
 		st.muted.Render("Column  ") + st.text.Bold(true).Render(clean(c.Name)) + st.muted.Render("  "+c.typeDisplay()+", value is "+m.rows[m.rowCur].Cells[m.colCur].Class),
 		st.muted.Render("Row     ") + st.text.Render(fit(m.rowDescription(), iw-8)),
@@ -666,7 +689,7 @@ func (m model) viewSearch() string {
 	w := m.dialogWidth(64)
 	iw := w - 4
 	ti := m.searchInput
-	ti.Width = maxInt(1, iw-3)
+	sizeInput(&ti, iw-3)
 	body := []string{
 		st.muted.Render("Case-insensitive substring match across all columns."),
 		"",
@@ -711,7 +734,7 @@ func (m model) viewInsert() string {
 		lab := fit(clean(c.Name), labW)
 		typ := fit(c.typeDisplay(), typeW)
 		ti := m.form[i]
-		ti.Width = maxInt(1, inW-1)
+		sizeInput(&ti, inW-1)
 		var labS string
 		if i == m.formIdx {
 			labS = st.accent.Render(lab)
@@ -763,13 +786,14 @@ func (m model) viewConfirm() string {
 	return dialogBox("Delete row from "+m.cur.Display(), hints, body, w, st.err)
 }
 
-func (m model) viewHelp() string {
-	w := m.dialogWidth(66)
+func (m model) helpRows() int { return maxInt(1, m.height-6) }
+
+func (m model) helpLines() []string {
 	k := func(key, desc string) string {
 		return st.helpKey.Render(fit(key, 16)) + st.text.Render(desc)
 	}
 	h := func(s string) string { return st.accent.Render(s) }
-	body := []string{
+	return []string{
 		h("Keys"),
 		k("tab", "switch between table list and data"),
 		k("t", "toggle dark / light theme"),
@@ -780,14 +804,18 @@ func (m model) viewHelp() string {
 		k("enter l", "open table"),
 		k("/", "filter tables (esc clears)"),
 		k("r", "refresh counts and sizes"),
+		k("n", "create a new table"),
 		k("D", "show DDL of the table under the cursor"),
 		k(gl.Arrows+" h j k l", "move cell cursor"),
 		k("g G / 0 $", "first/last row, first/last column"),
 		k("pgup pgdn", "one screen up/down"),
 		k("< > , .", "previous / next page (100 rows)"),
-		k("enter e", "edit cell (ctrl+n sets NULL)"),
+		k("enter e", "edit cell, or save / replace a BLOB"),
+		k("E", "edit text in the multi-line editor"),
+		k("ctrl+n", "set NULL (in the edit dialogs)"),
 		k("a / d", "add row / delete row"),
 		k("/", "search all columns"),
+		k("s", "sort by column: up, down, default"),
 		k("r", "reload page"),
 		k("D", "show DDL (w saves it to a file)"),
 		k("esc", "clear search, then back to tables"),
@@ -795,11 +823,16 @@ func (m model) viewHelp() string {
 		h("SPDX-License-Identifier: BSD-2-Clause"),
 		h("(c) javor.evstatiev@3pplus.at"),
 	}
-	// Drop lines from the end if the terminal is too short.
-	if max := m.height - 6; len(body) > max && max > 0 {
-		body = body[:max]
+}
+
+func (m model) viewHelp() string {
+	body, hints := m.helpLines(), keyHints("esc", "close")
+	if n := m.helpRows(); len(body) > n {
+		top := clamp(m.helpRow, 0, len(body)-n)
+		body = body[top : top+n]
+		hints = keyHints(gl.ArrowsUD, "scroll", "esc", "close")
 	}
-	return dialogBox("Help/About", keyHints("esc", "close"), body, w, st.dialogB)
+	return dialogBox("Help/About", hints, body, m.dialogWidth(66), st.dialogB)
 }
 
 // ---------- DDL dialog ----------
@@ -869,7 +902,7 @@ func (m model) viewSave() string {
 	w := m.dialogWidth(maxInt(72, minInt(m.width-4, width(m.saveInput.Value())+8)))
 	iw := w - 4
 	ti := m.saveInput
-	ti.Width = maxInt(1, iw-3)
+	sizeInput(&ti, iw-3)
 	body := []string{
 		st.muted.Render("Save the DDL of ") + st.text.Bold(true).Render(m.ddlRef.Display()) + st.muted.Render(" to:"),
 		"",

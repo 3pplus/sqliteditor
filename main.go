@@ -107,6 +107,9 @@ const (
 	dlgHelp
 	dlgDDL
 	dlgSave
+	dlgMultiline // multiline.go
+	dlgBlob      // blob.go
+	dlgNewTable  // newtable.go
 )
 
 type statusKind int
@@ -128,6 +131,7 @@ type model struct {
 	status     string
 	statusKind statusKind
 	loading    bool
+	keySeq     int // counts key presses, see clipMsg
 
 	zebra bool
 
@@ -160,6 +164,7 @@ type model struct {
 
 	// dialogs
 	dialog      dialogKind
+	helpRow     int // first visible line of the help
 	input       textinput.Model
 	searchInput textinput.Model
 	form        []textinput.Model
@@ -173,6 +178,12 @@ type model struct {
 	ddlCol      int // horizontal scroll in cells
 	saveInput   textinput.Model
 	saveConfirm bool // file exists: waiting for y/n
+
+	// features with their own files
+	sort     sortOrder      // sort.go
+	multi    multilineState // multiline.go
+	blobDlg  blobState      // blob.go
+	newTable newTableState  // newtable.go
 }
 
 type openedMsg struct {
@@ -196,13 +207,15 @@ type savedMsg struct {
 }
 
 type tableLoadedMsg struct {
-	Ref   tableRef
-	Cols  []colInfo
-	PK    []string
-	Rows  []row
-	Page  int
-	Total int
-	Err   error
+	Ref    tableRef
+	Cols   []colInfo
+	PK     []string
+	Rows   []row
+	Page   int
+	Search string
+	Sort   sortOrder // as applied
+	Total  int
+	Err    error
 }
 
 type opDoneMsg struct {
@@ -348,7 +361,7 @@ func (m model) Init() tea.Cmd {
 }
 
 func (m model) reload() tea.Cmd {
-	return loadTable(m.db, m.cur, m.page, m.search)
+	return loadTable(m.db, m.cur, m.page, m.search, m.sort)
 }
 
 // readOnlyReason says why the open table cannot be changed, or returns "".

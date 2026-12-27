@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,15 +88,17 @@ func expandPath(p string) string {
 	return p
 }
 
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
-func saveDDL(path, text string) tea.Cmd {
+func saveDDL(dbPath, path, text string, overwrite bool) tea.Cmd {
 	return func() tea.Msg {
-		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		target, old, err := checkTarget(path, dbPath)
+		if err == nil && old != nil && !overwrite {
+			err = errors.New("the file exists now")
+		}
+		if err != nil {
 			return savedMsg{Path: path, Err: err}
+		}
+		if err := writeFile(target, []byte(text), old); err != nil {
+			return savedMsg{Path: path, Err: fileError(target, err)}
 		}
 		abs, err := filepath.Abs(path)
 		if err != nil {

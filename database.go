@@ -294,11 +294,11 @@ next:
 	return ""
 }
 
-func loadTable(db *sql.DB, ref tableRef, page int, search string) tea.Cmd {
-	return func() tea.Msg { return readPage(context.Background(), db, ref, page, search) }
+func loadTable(db *sql.DB, ref tableRef, page int, search string, sort sortOrder) tea.Cmd {
+	return func() tea.Msg { return readPage(context.Background(), db, ref, page, search, sort) }
 }
 
-func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search string) tableLoadedMsg {
+func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search string, sort sortOrder) tableLoadedMsg {
 	fail := func(err error) tableLoadedMsg { return tableLoadedMsg{Ref: ref, Err: err} }
 
 	cols, pk, err := fetchColumns(ctx, db, ref)
@@ -308,6 +308,7 @@ func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search st
 	if len(cols) == 0 {
 		return fail(fmt.Errorf("cannot read the columns of %s", ref.Name))
 	}
+	sort = sort.checked(cols)
 
 	where := ""
 	var args []any
@@ -352,8 +353,16 @@ func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search st
 			fmt.Sprintf("CASE typeof(%s) WHEN 'blob' THEN %s ELSE %s END", q, blob, q),
 			fmt.Sprintf("CASE typeof(%s) WHEN 'blob' THEN length(%s) ELSE 0 END", q, q))
 	}
+	// The key and the rowid keep equal values in a fixed order. They stay
+	// ascending after a descending sort: on a large table with many equal
+	// values the opposite direction is several times slower.
+	if s := sort.orderBy(); s != "" {
+		order = append(order, s)
+	}
 	for _, c := range pk {
-		order = append(order, "t."+quote(c))
+		if c != sort.Column {
+			order = append(order, "t."+quote(c))
+		}
 	}
 	if rowid != "" {
 		order = append(order, "t."+rowid) // also makes NULL keys stable
@@ -409,7 +418,7 @@ func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search st
 		}
 		cols[i].Numeric = seen && numeric
 	}
-	return tableLoadedMsg{Ref: ref, Cols: cols, PK: pk, Rows: result, Page: page, Total: int(total)}
+	return tableLoadedMsg{Ref: ref, Cols: cols, PK: pk, Rows: result, Page: page, Search: search, Sort: sort, Total: int(total)}
 }
 
 // ---------- changes ----------

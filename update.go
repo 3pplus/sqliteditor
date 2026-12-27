@@ -13,9 +13,10 @@ package main
 // Only one database command runs at a time; m.loading guards this.
 
 import (
-	"os"
 	"strings"
+	"unicode"
 
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -26,6 +27,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.fixScroll()
 		m.fixTableScroll()
+		if m.dialog == dlgMultiline {
+			m.resizeMultiline()
+		}
 		return m, nil
 
 	case openedMsg:
@@ -65,8 +69,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tableLoadedMsg:
 		m.loading = false
+		created := m.newTable.takeCreated()
 		if msg.Err != nil {
-			m.setStatus(stErr, msg.Err.Error())
+			m.setStatus(stErr, created+msg.Err.Error())
 			if !m.loaded {
 				m.focus = focusTables
 			}
@@ -75,7 +80,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Ref.Name != m.cur.Name {
 			m.rowCur, m.colCur, m.rowOff, m.colOff = 0, 0, 0, 0
 		}
-		m.cur = msg.Ref
+		// Page, search and sort change only here, together with the rows.
+		// After a failed load they still describe what is on screen.
+		if msg.Page != m.page || msg.Search != m.search || msg.Sort != m.sort {
+			m.rowCur, m.rowOff = 0, 0
+		}
+		m.cur, m.search, m.sort = msg.Ref, msg.Search, msg.Sort
 		m.loaded = true
 		m.cols, m.pk, m.rows = msg.Cols, msg.PK, msg.Rows
 		m.page, m.total = msg.Page, msg.Total
@@ -98,6 +108,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case savedMsg:
+		m.loading = false
 		if msg.Err != nil {
 			m.setStatus(stErr, "Save failed: "+msg.Err.Error())
 			m.dialog = dlgSave
@@ -121,56 +132,137 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setStatus(stOk, msg.Info)
 		return m.startLoad(m.reload())
 
+	case blobMsg:
+		return m.handleBlobMsg(msg)
+
+	case tableCreatedMsg:
+		return m.handleTableCreated(msg)
+
+	case clipMsg:
+		return m.handleClip(msg)
+
 	case tea.KeyMsg:
+		m.keySeq++
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
-		if m.dialog != dlgNone {
-			return m.updateDialog(msg)
+		if msg.String() == "ctrl+v" && !m.loading && (m.oneLineInput() || m.sqlInput()) {
+			return m, readClipboard(m.keySeq)
 		}
-		if m.focus == focusTables && m.filtering {
-			return m.updateFilter(msg)
+		if msg.Paste && m.oneLineInput() && strings.ContainsFunc(string(msg.Runes), unicode.IsControl) {
+			next, cmd := m.updateKey(msg)
+			m = next.(model)
+			m.setStatus(stErr, "Line breaks and tabs in the pasted text were replaced by spaces.")
+			return m, cmd
 		}
-		switch msg.String() {
-		case "q":
-			return m, tea.Quit
-		case "?":
-			m.dialog = dlgHelp
-			return m, nil
-		case "tab", "shift+tab":
-			m.setStatus(stInfo, "")
-			if m.focus == focusTables && m.loaded {
-				m.focus = focusGrid
-			} else {
-				m.focus = focusTables
-			}
-			return m, nil
-		case "t":
-			m.toggleTheme()
-			return m, nil
-		case "z":
-			m.zebra = !m.zebra
-			return m, nil
-		case "D":
-			// Table pane: the table under the cursor. Grid: the open table.
-			ref, ok := m.cur, m.loaded
-			if m.focus == focusTables {
-				ref, ok = m.cursorTable()
-			}
-			if !ok {
-				return m, nil
-			}
-			m.setStatus(stInfo, "")
-			return m.startLoad(fetchDDL(m.db, m.dbName, ref))
-		}
-		if m.focus == focusTables {
-			return m.updateTables(msg)
-		}
-		return m.updateGrid(msg)
+		return m.updateKey(msg)
 	}
 
 	// Non-key messages (cursor blink and similar) go to the active input.
 	return m.forwardToInput(msg)
+}
+
+func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.dialog != dlgNone {
+		return m.updateDialog(msg)
+	}
+	if m.focus == focusTables && m.filtering {
+		return m.updateFilter(msg)
+	}
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "?":
+		m.dialog, m.helpRow = dlgHelp, 0
+		return m, nil
+	case "tab", "shift+tab":
+		m.setStatus(stInfo, "")
+		if m.focus == focusTables && m.loaded {
+			m.focus = focusGrid
+		} else {
+			m.focus = focusTables
+		}
+		return m, nil
+	case "t":
+		m.toggleTheme()
+		return m, nil
+	case "z":
+		m.zebra = !m.zebra
+		return m, nil
+	case "D":
+		// Table pane: the table under the cursor. Grid: the open table.
+		ref, ok := m.cur, m.loaded
+		if m.focus == focusTables {
+			ref, ok = m.cursorTable()
+		}
+		if !ok {
+			return m, nil
+		}
+		m.setStatus(stInfo, "")
+		return m.startLoad(fetchDDL(m.db, m.dbName, ref))
+	}
+	if m.focus == focusTables {
+		return m.updateTables(msg)
+	}
+	return m.updateGrid(msg)
+}
+
+// ---------- clipboard ----------
+
+// clipMsg is the result of reading the clipboard, except in the multi-line
+// cell editor, which has its own message. seq is the number of the key press
+// that asked for it.
+type clipMsg struct {
+	seq  int
+	text string
+	err  error
+}
+
+func readClipboard(seq int) tea.Cmd {
+	return func() tea.Msg {
+		text, err := clipboard.ReadAll()
+		return clipMsg{seq, text, err}
+	}
+}
+
+// handleClip inserts the text only if no key was pressed in the meantime:
+// a slow clipboard could otherwise paste into another dialog or row.
+func (m model) handleClip(msg clipMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case msg.seq != m.keySeq:
+		m.setStatus(stErr, "Not pasted: a key was pressed before the clipboard answered.")
+		return m, nil
+	case msg.err != nil:
+		m.setStatus(stErr, "Cannot read the clipboard: "+msg.err.Error())
+		return m, nil
+	case msg.text == "":
+		return m, nil
+	}
+	return m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(msg.text), Paste: true})
+}
+
+// oneLineInput reports whether typed text goes to a one-line input.
+func (m model) oneLineInput() bool {
+	switch m.dialog {
+	case dlgNone:
+		return m.focus == focusTables && m.filtering
+	case dlgEdit, dlgSearch:
+		return true
+	case dlgInsert:
+		return len(m.form) > 0
+	case dlgSave:
+		return !m.saveConfirm
+	case dlgBlob:
+		return m.blobDlg.step == blobSaveName || m.blobDlg.step == blobOpenName
+	case dlgNewTable:
+		return !m.newTable.review && !m.newTable.confirm && m.newTable.input() != nil
+	}
+	return false
+}
+
+// sqlInput reports whether typed text goes to the SQL of a new table.
+func (m model) sqlInput() bool {
+	return m.dialog == dlgNewTable && m.newTable.review && !m.newTable.confirm
 }
 
 func (m *model) setStatus(k statusKind, s string) {
@@ -200,6 +292,9 @@ func (m *model) toggleTheme() {
 	for i := range m.form {
 		restyleInput(&m.form[i])
 	}
+	m.multi.restyle()
+	m.blobDlg.restyle()
+	m.newTable.restyle()
 	m.setStatus(stInfo, "Theme: "+st.pal.Name)
 }
 
@@ -257,6 +352,8 @@ func (m model) updateTables(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.setStatus(stInfo, "")
 		return m.startLoad(refreshTables(m.db, m.path))
+	case "n":
+		return m.openNewTable()
 	case "enter", "right", "l":
 		t, ok := m.cursorTable()
 		if !ok {
@@ -272,15 +369,20 @@ func (m model) updateTables(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		// Until the new table arrives nothing on screen belongs to it. If
 		// loading fails, no edit can reach it with the old table's rows.
-		m.cur, m.loaded = t, false
-		m.cols, m.pk, m.rows, m.total = nil, nil, nil, 0
-		m.rowCur, m.colCur, m.rowOff, m.colOff = 0, 0, 0, 0
-		m.page, m.search = 0, ""
-		m.setStatus(stInfo, "")
-		m.focus = focusGrid
-		return m.startLoad(m.reload())
+		return m.openTable(t)
 	}
 	return m, nil
+}
+
+// openTable shows a table in the grid. The caller has checked m.loading.
+func (m model) openTable(t tableRef) (tea.Model, tea.Cmd) {
+	m.cur, m.loaded = t, false
+	m.cols, m.pk, m.rows, m.total = nil, nil, nil, 0
+	m.rowCur, m.colCur, m.rowOff, m.colOff = 0, 0, 0, 0
+	m.page, m.search, m.sort = 0, "", sortOrder{}
+	m.setStatus(stInfo, "")
+	m.focus = focusGrid
+	return m.startLoad(m.reload())
 }
 
 func (m model) updateFilter(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -323,8 +425,9 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.setStatus(stInfo, "")
 
 	switch k.String() {
-	case "enter", "e", "a", "d":
-		if r := m.readOnlyReason(); r != "" {
+	case "enter", "e", "E", "a", "d":
+		// A BLOB can be saved to a file even where nothing can be changed.
+		if r := m.readOnlyReason(); r != "" && !(k.String() != "a" && k.String() != "d" && m.onBlob()) {
 			m.setStatus(stErr, "Not possible: "+r+".")
 			return m, nil
 		}
@@ -332,7 +435,7 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// These keys start a database command or a dialog about the current
 	// row; while a page is loading that row may be about to change.
 	switch k.String() {
-	case "enter", "e", "a", "d", "esc", ">", ".", "<", ",", "/", "r":
+	case "enter", "e", "E", "a", "d", "s", "esc", ">", ".", "<", ",", "/", "r":
 		if m.loading {
 			m.setStatus(stInfo, "Busy, please wait...")
 			return m, nil
@@ -342,9 +445,7 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc":
 		if m.search != "" {
-			m.search, m.page = "", 0
-			m.rowCur, m.rowOff = 0, 0
-			return m.startLoad(m.reload())
+			return m.startLoad(loadTable(m.db, m.cur, 0, "", m.sort))
 		}
 		m.focus = focusTables
 		if m.dirty {
@@ -378,18 +479,14 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(stInfo, "Already on the last page.")
 			return m, nil
 		}
-		m.page++
-		m.rowCur, m.rowOff = 0, 0
-		return m.startLoad(m.reload())
+		return m.startLoad(loadTable(m.db, m.cur, m.page+1, m.search, m.sort))
 
 	case "<", ",":
 		if m.page == 0 {
 			m.setStatus(stInfo, "Already on the first page.")
 			return m, nil
 		}
-		m.page--
-		m.rowCur, m.rowOff = 0, 0
-		return m.startLoad(m.reload())
+		return m.startLoad(loadTable(m.db, m.cur, m.page-1, m.search, m.sort))
 
 	case "/":
 		m.searchInput.SetValue(m.search)
@@ -401,26 +498,31 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		return m.startLoad(m.reload())
 
-	case "enter", "e":
+	case "s":
+		return m.cycleSort()
+
+	case "enter", "e", "E":
 		if len(m.rows) == 0 {
 			m.setStatus(stInfo, "No rows to edit. Press a to add one.")
 			return m, nil
+		}
+		if m.onBlob() {
+			return m.openBlob()
 		}
 		if m.cols[m.colCur].ReadOnly {
 			m.setStatus(stErr, "Generated column: it cannot be edited.")
 			return m, nil
 		}
 		c := m.rows[m.rowCur].Cells[m.colCur]
-		if c.blob() || c.null() && m.cols[m.colCur].blob() {
-			m.setStatus(stErr, "BLOB values are read-only.")
-			return m, nil
-		}
 		val := plainText(c.Raw)
+		if k.String() == "E" || strings.ContainsAny(val, "\r\n") {
+			return m.openMultiline(val)
+		}
 		m.input.SetValue(val)
 		if m.input.Value() != val {
-			// The one-line input replaces line breaks, tabs and other
-			// control characters. Saving would damage the value.
-			m.setStatus(stErr, "Value has line breaks or control characters and cannot be edited here.")
+			// The one-line input replaces tabs and other control
+			// characters. Saving would damage the value.
+			m.setStatus(stErr, "Value has tabs or control characters and cannot be edited here.")
 			return m, nil
 		}
 		m.input.CursorEnd()
@@ -474,6 +576,9 @@ func (m *model) closeDialog() {
 	for i := range m.form {
 		m.form[i].Blur()
 	}
+	m.multi.blur()
+	m.blobDlg.blur()
+	m.newTable.blur()
 }
 
 // refocusDialog restores input focus after a failed save.
@@ -485,18 +590,48 @@ func (m model) refocusDialog() tea.Cmd {
 		if len(m.form) > 0 {
 			return m.form[m.formIdx].Focus()
 		}
+	case dlgMultiline:
+		return m.multi.area.Focus()
 	}
 	return nil
 }
 
 func (m model) updateDialog(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// A running change cannot be taken back, so Esc must not look like it
+	// does. The input also has to stay in case the change fails. The help
+	// can be open while a page loads, and other dialogs check for themselves.
+	switch m.dialog {
+	case dlgEdit, dlgInsert, dlgConfirm, dlgSave:
+		if m.loading {
+			m.setStatus(stInfo, "Busy, please wait...")
+			return m, nil
+		}
+	}
 	switch m.dialog {
 	case dlgHelp:
 		switch k.String() {
 		case "esc", "?", "q", "enter":
 			m.dialog = dlgNone
+		case "up", "k":
+			m.helpRow--
+		case "down", "j":
+			m.helpRow++
+		case "pgup":
+			m.helpRow -= m.helpRows()
+		case "pgdown", " ":
+			m.helpRow += m.helpRows()
 		}
+		m.helpRow = clamp(m.helpRow, 0, maxInt(0, len(m.helpLines())-m.helpRows()))
 		return m, nil
+
+	case dlgMultiline:
+		return m.updateMultiline(k)
+
+	case dlgBlob:
+		return m.updateBlob(k)
+
+	case dlgNewTable:
+		return m.updateNewTable(k)
 
 	case dlgDDL:
 		return m.updateDDL(k)
@@ -510,11 +645,8 @@ func (m model) updateDialog(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.closeDialog()
 			return m, nil
 		case "enter":
-			m.search = strings.TrimSpace(m.searchInput.Value())
 			m.closeDialog()
-			m.page = 0
-			m.rowCur, m.rowOff = 0, 0
-			return m.startLoad(m.reload())
+			return m.startLoad(loadTable(m.db, m.cur, 0, strings.TrimSpace(m.searchInput.Value()), m.sort))
 		}
 		var cmd tea.Cmd
 		m.searchInput, cmd = m.searchInput.Update(k)
@@ -604,6 +736,12 @@ func (m model) forwardToInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	var ti *textinput.Model
 	switch {
+	case m.dialog == dlgMultiline:
+		return m.forwardMultiline(msg)
+	case m.dialog == dlgBlob:
+		return m.forwardBlob(msg)
+	case m.dialog == dlgNewTable:
+		return m.forwardNewTable(msg)
 	case m.dialog == dlgEdit:
 		ti = &m.input
 	case m.dialog == dlgSearch:
@@ -670,7 +808,7 @@ func (m model) updateSave(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch k.String() {
 		case "y", "Y":
 			m.saveConfirm = false
-			return m, saveDDL(expandPath(m.saveInput.Value()), m.ddlText())
+			return m.startLoad(saveDDL(m.path, expandPath(m.saveInput.Value()), m.ddlText(), true))
 		case "n", "N", "esc":
 			m.saveConfirm = false
 			m.setStatus(stInfo, "")
@@ -690,16 +828,17 @@ func (m model) updateSave(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(stErr, "Please enter a file name.")
 			return m, nil
 		}
-		if st, err := os.Stat(path); err == nil && st.IsDir() {
-			m.setStatus(stErr, "That is a directory; please add a file name.")
+		_, old, err := checkTarget(path, m.path)
+		if err != nil {
+			m.setStatus(stErr, "Save failed: "+err.Error())
 			return m, nil
 		}
-		if fileExists(path) {
+		if old != nil {
 			m.saveConfirm = true
 			m.saveInput.Blur()
 			return m, nil
 		}
-		return m, saveDDL(path, m.ddlText())
+		return m.startLoad(saveDDL(m.path, path, m.ddlText(), false))
 	}
 	var cmd tea.Cmd
 	m.saveInput, cmd = m.saveInput.Update(k)

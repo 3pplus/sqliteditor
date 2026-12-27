@@ -85,7 +85,7 @@ func find(t *testing.T, db *sql.DB, name string) tableRef {
 
 func load(t *testing.T, db *sql.DB, name, search string) tableLoadedMsg {
 	t.Helper()
-	m := readPage(context.Background(), db, find(t, db, name), 0, search)
+	m := readPage(context.Background(), db, find(t, db, name), 0, search, sortOrder{})
 	if m.Err != nil {
 		t.Fatalf("%s: %v", name, m.Err)
 	}
@@ -243,7 +243,7 @@ func TestSearch(t *testing.T) {
 
 func TestPaging(t *testing.T) {
 	db := mustOpen(t, testFile(t), false)
-	m := readPage(context.Background(), db, find(t, db, "many"), 99, "")
+	m := readPage(context.Background(), db, find(t, db, "many"), 99, "", sortOrder{})
 	if m.Page != 2 || len(m.Rows) != 50 || m.Rows[0].Rowid != 201 {
 		t.Errorf("page %d, %d rows", m.Page, len(m.Rows))
 	}
@@ -347,4 +347,9 @@ func TestDDL(t *testing.T) {
 			}
 		}
 	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

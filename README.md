@@ -2,14 +2,17 @@
 
 A small, keyboard-driven terminal UI (TUI) for browsing and editing SQLite tables. It is written in Go with [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) (no C compiler needed), [Bubble Tea](https://github.com/charmbracelet/bubbletea) and [Lip Gloss](https://github.com/charmbracelet/lipgloss). It is the SQLite sibling of [pgeditor](https://github.com/3pplus/pgeditor) and uses the same layout and keys.
 
-Current version: **0.1.0**
+Current version: **0.2.0**
 
 ## Features
 
 - Two panes: table list with live filter on the left, data grid on the right.
 - Row counts and sizes per table, and the size of the database.
-- Edit any cell, set a cell to `NULL`, add rows, and delete rows (with confirmation).
+- Edit any cell, multi-line text included, set a cell to `NULL`, add rows, and delete rows (with confirmation).
 - Shows the real type of every value, and keeps it when you edit.
+- Sort the whole table by any column.
+- Save BLOBs to a file and replace them from a file.
+- Create new tables with a form, and check or change the SQL before it runs.
 - `--readonly` mode, enforced by SQLite itself.
 - Case-insensitive search across all columns, including umlauts and other non-ASCII letters.
 - Views, virtual tables and their shadow tables can be browsed (read-only).
@@ -65,15 +68,28 @@ Press `?` at any time for the full key list.
 | Table list | Arrows, `j` `k`, PgUp / PgDn, `g` / `G` | Move |
 | | Enter, `l` | Open the table |
 | | `/` | Filter by name (Esc clears) |
+| | `n` | Create a new table |
 | | `r` | Refresh the list, row counts and sizes |
 | Grid | Arrows, `h` `j` `k` `l`, PgUp / PgDn | Move the cell cursor |
 | | `g` / `G`, `0` / `$` | First / last row, first / last column |
 | | `<` / `>` | Previous / next page (100 rows) |
-| | Enter, `e` | Edit the cell (Ctrl+N saves `NULL`) |
+| | Enter, `e` | Edit the cell (Ctrl+N saves `NULL`), or open the BLOB dialog |
+| | `E` | Edit the cell in the multi-line editor |
+| | `s` | Sort by the column: ascending, descending, default order |
 | | `a` / `d` | Add / delete a row |
 | | `/` | Search all columns |
 | | `r` | Reload the page |
 | | Esc | Clear the search, then return to the table list |
+| Multi-line editor | Enter / Ctrl+S | New line / save |
+| | Ctrl+N, Ctrl+V | Save `NULL`, paste |
+| | Esc | Close; asks first if the text was changed |
+| BLOB | `w` | Save to a file |
+| | `o` | Replace with the content of a file |
+| | Ctrl+N | Set to `NULL` |
+| New table | Tab, Shift+Tab | Next / previous field |
+| | Ctrl+A / Ctrl+D | Add / remove a column |
+| | Ctrl+S | Show the SQL, then create the table |
+| | Esc | Back, or close |
 | DDL | Arrows, PgUp / PgDn, `g` / `G` | Scroll |
 | | `w` | Save to a file |
 
@@ -85,8 +101,11 @@ In the table list, `vw` marks a view, `vt` a virtual table and `sh` a shadow tab
 - **Changed rows are protected.** An edit or delete only succeeds if the row still has the values shown on screen. If another program changed it, nothing is saved and you are asked to reload. BLOBs are compared by length and first 8 bytes.
 - **Types.** SQLite stores a type with each value. Editing a number to text that is not a number is allowed where SQLite allows it, and the status line then reports the type change. SQLite's own conversion rules (column affinity) apply as usual.
 - **Columns without a type.** For a new or `NULL` value, input written exactly like a number is stored as a number; `007` stays text.
-- **BLOBs** are read-only and shown as size and first 8 bytes. They are not offered when adding a row, so a row in a table with a `NOT NULL` BLOB column without default cannot be added.
-- **Multi-line values** and values with tabs or control characters can be viewed (line breaks show as `↵`) but not edited, because the one-line input would damage them.
+- **Multi-line text.** Enter opens the multi-line editor if the text has line breaks. Windows and old Mac line endings are kept. Not editable, because the editor would change them: text with tabs, control characters, invalid UTF-8 or mixed line endings, and text over 10,000 lines. Pasted tabs become four spaces, with a message. In the one-line input, pasted line breaks and tabs become single spaces, also with a message; use `E` to keep the lines.
+- **Sorting** happens in SQLite over the whole table, not only the page on screen, so numbers sort before text and `NULL` comes first. It works together with search and paging, and is reset when another table is opened. After an edit the row may move to its new place; the cursor stays where it was. On large tables without an index on the column it takes time.
+- **BLOBs** are shown as size and first 8 bytes. A file can replace a BLOB up to 100 MB, after a confirmation that shows both sizes. An empty file is stored as an empty BLOB, not `NULL`. The open database and its helper files cannot be chosen. BLOB columns are not offered when adding a row, so a row in a table with a `NOT NULL` BLOB column without default cannot be added.
+- **New tables.** The form writes the SQL, and you can change it before it runs, for example to add foreign keys or `CHECK`. Only one `CREATE TABLE` statement is accepted; `CREATE TABLE ... AS SELECT`, temporary and virtual tables are not. `STRICT` is off by default because older programs (SQLite before 3.37) cannot open a file with [STRICT tables](https://www.sqlite.org/stricttables.html).
+- **Defaults in the form:** `now` means the current time in UTC, an expression goes in parentheses, and anything else is a value. In text columns `007` stays text.
 - **Empty strings.** Empty fields are left out when adding a row. Saving an unchanged empty input on a `NULL` cell changes nothing.
 - **Foreign keys are enforced**, although SQLite's default is off. Deleting a row therefore also applies `ON DELETE CASCADE`.
 - **Row counts and sizes** have time limits, so that large files open quickly. `?` means the count took too long; a missing size means the same.
@@ -94,13 +113,15 @@ In the table list, `vw` marks a view, `vt` a virtual table and `sh` a shadow tab
 
 ## Read-only mode
 
-With `--readonly` SQLite opens the file in read-only mode, so no statement can change it, whatever the interface does. Saving DDL to a separate file still works.
+With `--readonly` SQLite opens the file in read-only mode, so no statement can change it, whatever the interface does. Saving DDL or a BLOB to a separate file still works; the database and its helper files are refused as targets.
 
 It does not protect the file from other programs; use file permissions for that. A database in WAL mode needs its `-wal` and `-shm` helper files even for reading. SQLite creates them next to the database if they are missing, and opening fails with an explanation if the folder is not writable.
 
 ## Limitations
 
 - One statement per action; there are no transactions or undo.
+- Tables can be created, but not changed or deleted.
+- The multi-line editor gets slow with several thousand lines or lines of several hundred thousand characters.
 - Paging gets slower deep into very large tables, and search always reads the whole table.
 - Tables that need collations or extensions which are not built in cannot be fully read or edited.
 - Encrypted databases are not supported.
@@ -116,8 +137,13 @@ It does not protect the file from other programs; use file permissions for that.
 | `text.go` | Width-safe text helpers and the dialog overlay |
 | `database.go` | Opening files, table overview, paging, search and changes |
 | `value.go` | Value types, display text and typed input |
+| `sort.go` | Sorting by a column |
+| `editor.go` | Shared text area for the multi-line editor and the SQL of a new table |
+| `multiline.go` | Multi-line cell editor |
+| `blob.go` | BLOBs to and from files |
+| `newtable.go` | Form and SQL check for new tables |
 | `ddl.go` | DDL view and saving it |
-| `database_test.go` | Tests (`go test ./...`) |
+| `*_test.go` | Tests (`go test ./...`) |
 | `DESIGN.md` | Design decisions and their reasons |
 
 ## License
