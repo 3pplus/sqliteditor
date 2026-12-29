@@ -11,10 +11,16 @@ package main
 //   database.go opening the file; SQL for listing, loading and editing
 //   value.go    SQLite values: storage classes, display text, typed input
 //   ddl.go      DDL from sqlite_schema, and saving it
+//   objects.go  indexes, triggers and views: list entries, keys, deleting
+//   sqledit.go  SQL editor for views, triggers and indexes
+//   newindex.go form for a new index
+//   schemachange.go  checks and runs a change of the schema
+//   sqltext.go  reads the parts of a CREATE statement
 //
 // Design decisions are recorded in DESIGN.md.
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"fmt"
@@ -32,17 +38,21 @@ var version = strings.TrimSpace(versionFile)
 
 const pageSize = 100
 
-// Object kinds, as reported by PRAGMA table_list.
+// Object kinds, as reported by PRAGMA table_list, or by sqlite_schema for
+// indexes and triggers.
 const (
 	kindTable   = "table"
 	kindView    = "view"
 	kindVirtual = "virtual"
 	kindShadow  = "shadow" // storage tables behind a virtual table
+	kindIndex   = "index"
+	kindTrigger = "trigger"
 )
 
 type tableRef struct {
 	Name         string
 	Kind         string
+	Parent       string // table of an index, table or view of a trigger
 	WithoutRowid bool
 	Rows         int64  // -1 = unknown (time limit reached, or not readable)
 	Size         string // including indexes; empty = unknown
@@ -52,7 +62,8 @@ type tableRef struct {
 // file and can contain any character, including escape sequences.
 func (t tableRef) Display() string { return clean(t.Name) }
 
-// tag marks everything that is not an ordinary table in the table list.
+// tag marks everything that is not an ordinary table in the table list. It
+// stands behind the name, or before the names of indexes and triggers.
 func (t tableRef) tag() string {
 	switch t.Kind {
 	case kindView:
@@ -61,6 +72,10 @@ func (t tableRef) tag() string {
 		return " vt"
 	case kindShadow:
 		return " sh"
+	case kindIndex:
+		return "ix "
+	case kindTrigger:
+		return "tr "
 	}
 	return ""
 }
@@ -110,6 +125,9 @@ const (
 	dlgMultiline // multiline.go
 	dlgBlob      // blob.go
 	dlgNewTable  // newtable.go
+	dlgNewIndex  // newindex.go
+	dlgSQL       // sqledit.go
+	dlgDrop      // objects.go
 )
 
 type statusKind int
@@ -131,7 +149,8 @@ type model struct {
 	status     string
 	statusKind statusKind
 	loading    bool
-	keySeq     int // counts key presses, see clipMsg
+	quitting   bool // Ctrl+C was pressed; waiting for a change to stop
+	keySeq     int  // counts key presses, see clipMsg
 
 	zebra bool
 
@@ -147,6 +166,8 @@ type model struct {
 	filtering   bool
 	filterInput textinput.Model
 	dirty       bool // rows changed since the last refresh of the list
+
+	hideChildren bool // indexes and triggers are not listed
 
 	// grid pane
 	loaded bool // cols and rows belong to cur
@@ -184,6 +205,11 @@ type model struct {
 	multi    multilineState // multiline.go
 	blobDlg  blobState      // blob.go
 	newTable newTableState  // newtable.go
+	newIndex newIndexState  // newindex.go
+	sqlDlg   sqlEditState   // sqledit.go
+	dropObj  schemaObject   // objects.go: waiting for y/n
+
+	cancel context.CancelFunc // stops the running schema change
 }
 
 type openedMsg struct {
@@ -389,6 +415,9 @@ func (m model) totalPages() int {
 // ---------- small helpers ----------
 
 func formatCount(t tableRef) string {
+	if t.child() {
+		return ""
+	}
 	if t.Rows < 0 {
 		return "?"
 	}

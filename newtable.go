@@ -367,26 +367,10 @@ func (m model) updateReview(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // sendToArea sizes the editor first, because its Update scrolls to the
-// cursor. Input beyond the editor's line limit is refused: the editor would
-// cut it silently.
+// cursor.
 func (m *model) sendToArea(msg tea.Msg) tea.Cmd {
-	var cmd tea.Cmd
-	s := &m.newTable
 	m.sizeArea()
-	before := s.area.Value()
-	if k, ok := msg.(tea.KeyMsg); ok {
-		if k.Paste && strings.ContainsRune(string(k.Runes), '\t') {
-			m.setStatus(stErr, "Tabs in the pasted text were replaced by spaces.")
-		}
-		s.area, cmd = updateArea(s.area, k)
-	} else {
-		s.area, cmd = s.area.Update(msg)
-	}
-	if s.area.LineCount() >= areaMaxLines {
-		s.area.SetValue(before)
-		m.setStatus(stErr, fmt.Sprintf("Refused: the SQL must have fewer than %s lines.", groupInt(areaMaxLines)))
-	}
-	return cmd
+	return m.updateSQLArea(&m.newTable.area, msg)
 }
 
 func (m model) forwardNewTable(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -434,41 +418,13 @@ func (m model) handleTableCreated(msg tableCreatedMsg) (tea.Model, tea.Cmd) {
 	// brings the sizes up to date on the way back from the grid.
 	ref := tableRef{Name: msg.Name, Kind: kindTable, WithoutRowid: msg.WithoutRowid}
 	m.dirty = true
-	m.tables = listTable(m.tables, ref)
-	if !strings.Contains(strings.ToLower(ref.Name), strings.ToLower(strings.TrimSpace(m.filterInput.Value()))) {
-		m.filterInput.SetValue("") // the filter would hide it
-	}
-	for i, ti := range m.visibleTables() {
-		if m.tables[ti].Name == ref.Name {
-			m.tableCursor = i
-		}
-	}
-	m.fixTableScroll()
+	m.tables = putObject(m.tables, nil, &ref)
+	m.selectTable(ref)
 
 	next, cmd := m.openTable(ref)
 	m = next.(model)
 	m.setStatus(stOk, "Table "+ref.Name+" created.")
 	return m, cmd
-}
-
-// listTable adds a table in the order fetchTables uses. An entry with the
-// same name is out of date and replaced.
-func listTable(tables []tableRef, ref tableRef) []tableRef {
-	var out []tableRef
-	name, done := asciiLower(ref.Name), false
-	for _, t := range tables {
-		n := asciiLower(t.Name)
-		if !done && n >= name {
-			out, done = append(out, ref), true
-		}
-		if n != name {
-			out = append(out, t)
-		}
-	}
-	if !done {
-		out = append(out, ref)
-	}
-	return out
 }
 
 // ---------- drawing ----------
@@ -482,17 +438,10 @@ func (m model) newTableLines() int {
 	return m.height - 7
 }
 
-// newTableMessage is what stands below the form or the SQL: a question, an
-// error or help. It leaves room for at least one line above.
+// newTableMessage is what stands below the form or the SQL. It leaves room for
+// at least one line above.
 func (m model) newTableMessage(w int, question, help string) []string {
-	switch {
-	case m.newTable.confirm:
-		return []string{st.warn.Render(fit(question, w))}
-	case m.statusKind == stErr && m.status != "":
-		lines := m.dialogError(w)
-		return lines[:clamp(m.newTableLines()-4, 1, len(lines))]
-	}
-	return []string{st.muted.Render(fit(help, w))}
+	return m.editorMessage(w, m.newTableLines()-4, m.newTable.confirm, question, help)
 }
 
 func (m model) viewNewTable() string {

@@ -70,6 +70,8 @@ func dataSource(path string, readonly bool) (string, error) {
 	return u.String(), nil
 }
 
+const readonlyRollback = 776 // SQLITE_READONLY_ROLLBACK
+
 func openDB(path string, readonly bool) (*sql.DB, error) {
 	fi, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -97,6 +99,10 @@ func openDB(path string, readonly bool) (*sql.DB, error) {
 		// A database in WAL mode needs helper files next to it, even for
 		// reading. Without write access to the folder that fails.
 		var se *sqlite.Error
+		if readonly && errors.As(err, &se) && se.Code() == readonlyRollback {
+			return nil, fmt.Errorf("cannot read %s: a program was stopped in the middle of a change, which must be undone first; "+
+				"open the file once without --readonly (%w)", path, err)
+		}
 		if readonly && errors.As(err, &se) && (se.Code()&0xff == 8 || se.Code()&0xff == 14) {
 			return nil, fmt.Errorf("cannot read %s: it probably uses write-ahead logging (WAL), "+
 				"and SQLite cannot create the -wal and -shm files in its folder; copy the file to a folder you can write to (%w)", path, err)
@@ -149,6 +155,9 @@ func overview(db *sql.DB, path string) openedMsg {
 	for i := range msg.Tables {
 		t := &msg.Tables[i]
 		t.Rows = -1
+		if t.child() {
+			continue
+		}
 		one, cancelOne := context.WithTimeout(all, countPerItem)
 		var n int64
 		if db.QueryRowContext(one, "SELECT count(*) FROM "+qualified(*t)).Scan(&n) == nil {
@@ -160,7 +169,7 @@ func overview(db *sql.DB, path string) openedMsg {
 }
 
 // fetchTables lists tables, views and virtual tables without SQLite's
-// internal sqlite_* tables. The names come from sqlite_schema; table_list
+// internal sqlite_* tables, each followed by its indexes and triggers. The names come from sqlite_schema; table_list
 // adds the kind and the WITHOUT ROWID flag.
 func fetchTables(ctx context.Context, db *sql.DB) ([]tableRef, error) {
 	rows, err := db.QueryContext(ctx, `
@@ -182,7 +191,11 @@ func fetchTables(ctx context.Context, db *sql.DB) ([]tableRef, error) {
 		}
 		tables = append(tables, t)
 	}
-	return tables, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // there is only one connection
+	return addChildren(ctx, db, tables)
 }
 
 // fetchSizes fills in table sizes including indexes. dbstat reads every page
@@ -213,7 +226,7 @@ func fetchSizes(ctx context.Context, db *sql.DB, tables []tableRef) {
 		return
 	}
 	for i := range tables {
-		if n, ok := sizes[strings.ToLower(tables[i].Name)]; ok {
+		if n, ok := sizes[strings.ToLower(tables[i].Name)]; ok && !tables[i].child() {
 			tables[i].Size = formatSize(n)
 		}
 	}

@@ -29,10 +29,11 @@ func fetchDDL(db *sql.DB, dbName string, ref tableRef) tea.Cmd {
 func buildDDL(ctx context.Context, db *sql.DB, dbName string, ref tableRef) (string, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT sql FROM main.sqlite_schema
-		WHERE sql IS NOT NULL AND (name = ?1 AND type IN ('table', 'view')
-		      OR tbl_name = ?1 COLLATE NOCASE AND type IN ('index', 'trigger'))
+		WHERE sql IS NOT NULL AND CASE WHEN ?2 IN ('index', 'trigger') THEN type = ?2 AND name = ?1
+		      ELSE name = ?1 AND type IN ('table', 'view')
+		      OR tbl_name = ?1 COLLATE NOCASE AND type IN ('index', 'trigger') END
 		ORDER BY CASE type WHEN 'index' THEN 1 WHEN 'trigger' THEN 2 ELSE 0 END, name
-	`, ref.Name)
+	`, ref.Name, ref.Kind)
 	if err != nil {
 		return "", err
 	}

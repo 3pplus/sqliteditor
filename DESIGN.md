@@ -2,11 +2,11 @@
 
 Decisions and their reasons, for future developers and AI coding agents. When you change one of these behaviours, update the matching section.
 
-Version covered: **0.2.0**
+Version covered: **0.3.0**
 
 ## 1. Origin and scope
 
-sqliteditor started as a copy of [pgeditor](https://github.com/3pplus/pgeditor) 0.3.0 (commit b3a5f28). User decisions: a separate repository instead of one program for both databases, the name, the optional `--readonly` flag, and read-only BLOBs in the first version. For 0.2.0 the user asked for multi-line editing, sorting by column, BLOBs to and from files, and creating tables (not databases). Changing or deleting tables was left out on purpose.
+sqliteditor started as a copy of [pgeditor](https://github.com/3pplus/pgeditor) 0.3.0 (commit b3a5f28). User decisions: a separate repository instead of one program for both databases, the name, the optional `--readonly` flag, and read-only BLOBs in the first version. For 0.2.0 the user asked for multi-line editing, sorting by column, BLOBs to and from files, and creating tables (not databases). Changing or deleting tables was left out on purpose. For 0.3.0 the user asked for creating views, indexes and triggers, for seeing and editing triggers, and for one key per action instead of a menu; no key may mean something different in upper case.
 
 A shared code base was rejected because pgeditor passes its PostgreSQL connection type through all layers, and the two databases differ most where the code is most delicate (types, row identity, catalog).
 
@@ -72,6 +72,8 @@ Names come from `sqlite_schema`, kinds from `PRAGMA table_list`. Internal `sqlit
 
 SQLite has no row estimates, so counts are exact with limits: 1 second per table, 4 seconds in total. Sizes come from `dbstat`, which reads the whole file, with a limit of 2 seconds. The list is refreshed on return from the grid only if rows were changed.
 
+Indexes and triggers stand below their table (`tableRef.Parent`); `o` hides them. Automatic indexes are not listed because they cannot be changed and are part of the table's DDL. A trigger can have the same name as a table, view or index, so entries are compared by `same` (kind and name), never by name alone. SQLite stores the table name of a trigger as typed in its statement; the parent is therefore matched without case.
+
 ## 9. Search
 
 `LIKE` ignores case only for ASCII, so `sqliteditor_match` is registered as an SQL function and compares with Go's Unicode lower-casing. It searches the text as displayed. BLOBs are skipped.
@@ -134,17 +136,65 @@ Table names, column names and declared types can contain any character in SQLite
 - **Defaults** are always quoted as text in text columns, so `007` and `true` keep their form. SQLite would take a bare word as text without complaint.
 - `NOT NULL` is written for key columns, since SQLite otherwise allows `NULL` in them. The exception is a single `INTEGER` key, which is the rowid. A default there is refused because SQLite ignores it.
 - `STRICT` is off by default: SQLite before 3.37 cannot open a file that contains such a table.
-- **No list refresh after creating.** It can take seconds in a large file. The table is added to the list in memory, and the usual refresh runs on return from the grid.
+- **No list refresh after creating.** It can take seconds in a large file. The table is added to the list in memory (`putObject`, also used for views, indexes and triggers), and the usual refresh runs on return from the grid.
 - Not detected: a default of the wrong type in a `STRICT` table. Inserts that use it fail later.
 
-## 17. Testing done for 0.1.0
+## 17. Keys for objects (`objects.go`)
+
+- **One key per action, no menu:** `n` table, `v` view, `i` index, `t` trigger, `e` edit, `x` delete. User decision. An entry below a table counts as that table for `i` and `t`.
+- **`d` and `D` both show the DDL.** Before 0.3.0, `d` deleted a row and `D` showed the DDL, one missed Shift apart. Deleting is `x` everywhere. The theme moved from `t` to `c` to free `t` for triggers.
+- `e` and `x` refuse tables with a message. In the grid they act on the cell and the row.
+- The answer to `i`, `e` or `x` is dropped if another dialog, the filter or the grid is active by then (`movedOn`). With a slow file, a typed `y` could otherwise answer a delete question that had just opened.
+- The delete dialog shows the statement and names the triggers that a view takes with it.
+
+## 18. Index form (`newindex.go`)
+
+- It starts in the column list, because choosing columns is the one thing that is always needed. The number in front of a column is its place in the index.
+- The name follows the chosen columns until it is typed over.
+- Expressions and `COLLATE` are left to the SQL step, for the reason given in section 16.
+- The condition is checked for unbalanced brackets, `;`, a leading `WHERE` and a text that is only a comment. Everything else is left to SQLite.
+
+## 19. SQL editor (`sqledit.go`)
+
+- Views and triggers have no form: nearly everything in them is free SQL. The editor opens with a template.
+- **An untouched trigger template is refused.** An empty body is an error in SQLite anyway, but the message would not help.
+- The text must survive the text area unchanged, as in section 13. `editableSQL` first normalises what SQLite treats as white space outside quotes. A lone CR in a `--` comment becomes a space, because a line break would turn the rest of the comment into SQL.
+- A failed or stopped change keeps the text.
+- The preview shows what fits on the screen and does not scroll. It is there to check a view, not to browse it; Enter in the list does that.
+
+## 20. Changing views, indexes and triggers (`schemachange.go`, `sqltext.go`)
+
+- **Editing is delete and create in one transaction,** since SQLite has no `ALTER` or `OR REPLACE` for them. The object must still be the one that was opened.
+- **After an error nothing may run except the rollback.** An interrupted write makes SQLite end the transaction by itself, and a further statement would be permanent. For the same reason the transaction does not watch the context: `ctx` ends the wait for the lock and single statements, and only `runSchemaChange` commits or rolls back. The commit does not watch it either, so its result is what is reported.
+- **Ctrl+C during a change** stops it and quits when the answer has arrived. Quitting at once would leave a half-written file and its journal; the next opening repairs that, but not with `--readonly`. A second Ctrl+C does not wait.
+- **One statement only.** In a trigger, the first `END` directly after a `;` ends the statement, because no statement in a body can start with `END`. Control characters and a byte order mark outside quotes are refused: SQLite 3.54.1 skips a vertical tab as white space, the tokenizer here did not, and `;<VT>END; COMMIT` got through until a random test found it.
+- **The schema is compared before the commit,** as for new tables. Root pages are ignored, because with `auto_vacuum` deleting an index moves other tables.
+- **Views are compiled** with `EXPLAIN SELECT`. SQLite accepts a view on a missing table and fails when it is read.
+- **Triggers are checked with `EXPLAIN` of a write that runs them.** That finds missing tables and columns without changing data. If it fails, the write is compiled again without the other triggers and without the new one, inside a savepoint, to find which is at fault. A fault that was there before does not block the change.
+- **`UPDATE OF`** with an unknown column is refused: SQLite ignores the name and the trigger never runs. The same goes for a list of generated columns only.
+- **The triggers of an edited view are created again** in their order, since `DROP VIEW` deletes them. Renaming a view that has triggers is refused, as they name the old view.
+- **Names in double quotes in an index** must be a column, collation, function or type. SQLite takes `"typo"` for a text, and the index would be useless without any error.
+- **Dropping or replacing checks other writes too** (`testWrites`): every trigger, and both sides of every foreign key. A trigger may read the view or need the `UNIQUE` index for an upsert, and a foreign key may depend on that index. Otherwise the error would appear later, at an unrelated `INSERT`.
+- **Duplicates** that prevent a `UNIQUE` index are looked up for at most 2 seconds, up to 3 examples. SQLite's own error names only the columns.
+- **The preview** creates the view, reads up to 20 rows and rolls back, with a limit of 3 seconds that starts after the wait for the lock. It takes the write lock, so it can fail while another program writes. `MATERIALIZED` makes SQLite compute the view once and not once per column expression.
+
+Known limits: `"typo"` in views and triggers is still taken as text, as no check without false errors was found. Views that depend on a changed or deleted view are not checked. If a write failed before the change, a second fault in it is not noticed. Replacing a trigger may change the order in which triggers run; SQLite does not define that order. Views and triggers that use functions or collations of another program are refused. A commit that waits for a reader cannot be stopped, only the 5-second lock limit ends it.
+
+## 21. Testing done for 0.1.0
 
 - `go test ./...`: every storage class, BLOB keys, hidden rowids, STRICT and generated columns, unusual names, stale rows, locks, foreign keys, search, paging, read-only (file unchanged byte for byte), WAL and invalid files.
 - The program was driven in an emulated terminal on Linux at 110x26 and 80x20: edit, add, delete, `NULL`, search, DDL and saving, `--readonly`, `--ascii`, a 12-million-row file, and WAL in a folder without write access.
 - Cross-compiled for FreeBSD and Windows, but not run there.
 
-## 18. Testing done for 0.2.0
+## 22. Testing done for 0.2.0
 
 - `go test ./...` covers each new feature: exact round trips of text and BLOBs, refused values, file errors, sorting with paging, search and ties, SQL generation, refused statements (file unchanged byte for byte), read-only, and failed loads.
 - In an emulated terminal on Linux at 110x26 and 80x20 (`--ascii`): create a table, add a row, search, sort, edit it as multi-line text, BLOB dialogs, `--readonly` (file unchanged), a BLOB of 100 MB, and sorting a 12-million-row file.
 - Cross-compiled for FreeBSD and Windows, but not run there. The review before the release found the DDL and clipboard errors described in sections 10 and 11; they were fixed and tested again. Not tested: Ctrl+V with a real clipboard, a full disk, and a lock by another program while a table is created.
+
+## 23. Testing done for 0.3.0
+
+- `go test ./...` and, before the review fixes, `go test -race ./...`. Covered: refused and stopped changes (file unchanged byte for byte, `auto_vacuum` 0, 1 and 2), changes by another program, view triggers, triggers with errors, foreign keys, duplicates, locks, preview, the forms and the editor. 60,000 generated trigger texts were tried against the one-statement check, and more than 100,000 random statements in the review.
+- In an emulated terminal on Linux at 80x24 and 40x10 (`--ascii`): create, preview, edit and delete views, create triggers and indexes, delete triggers, `--readonly` (file unchanged), Esc and Ctrl+C during an index build on 3 million rows, and opening the file after the program was killed there.
+- The review before the release found that Ctrl+C left a half-written change, and that a delete question could open over a filter being typed (sections 17 and 20). Both were fixed and tested again.
+- Cross-compiled for FreeBSD and Windows, but not run there. Not tested: a second writer in WAL mode, a full disk, power loss, and stopping during the search for duplicates.

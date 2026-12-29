@@ -2,7 +2,7 @@
 
 A small, keyboard-driven terminal UI (TUI) for browsing and editing SQLite tables. It is written in Go with [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) (no C compiler needed), [Bubble Tea](https://github.com/charmbracelet/bubbletea) and [Lip Gloss](https://github.com/charmbracelet/lipgloss). It is the SQLite sibling of [pgeditor](https://github.com/3pplus/pgeditor) and uses the same layout and keys.
 
-Current version: **0.2.0**
+Current version: **0.3.0**
 
 ## Features
 
@@ -13,10 +13,12 @@ Current version: **0.2.0**
 - Sort the whole table by any column.
 - Save BLOBs to a file and replace them from a file.
 - Create new tables with a form, and check or change the SQL before it runs.
+- Create, edit and delete views, indexes and triggers. Each has its own key, and mistakes that SQLite would accept are found before saving.
+- Indexes and triggers are listed below their table.
 - `--readonly` mode, enforced by SQLite itself.
 - Case-insensitive search across all columns, including umlauts and other non-ASCII letters.
 - Views, virtual tables and their shadow tables can be browsed (read-only).
-- Shows the DDL with indexes and triggers (`D`) and saves it to a `.sql` file (`w`).
+- Shows the DDL with indexes and triggers (`d`) and saves it to a `.sql` file (`w`).
 - Dark and light themes, and an ASCII-only mode.
 
 ## Install
@@ -62,13 +64,16 @@ Press `?` at any time for the full key list.
 | Where | Key | Action |
 |---|---|---|
 | Everywhere | Tab | Switch between the table list and the grid |
-| | `D` | Show the DDL |
-| | `t` / `z` | Toggle theme / zebra striping |
+| | `d` or `D` | Show the DDL |
+| | `c` / `z` | Toggle colour theme / zebra striping |
 | | `?` / `q` | Help / quit |
 | Table list | Arrows, `j` `k`, PgUp / PgDn, `g` / `G` | Move |
-| | Enter, `l` | Open the table |
+| | Enter, `l` | Open the table or view; show the SQL of an index or trigger |
 | | `/` | Filter by name (Esc clears) |
-| | `n` | Create a new table |
+| | `n` / `v` | New table / new view |
+| | `i` / `t` | New index / new trigger on the selected table |
+| | `e` / `x` | Edit / delete the selected view, index or trigger |
+| | `o` | Hide or show indexes and triggers |
 | | `r` | Refresh the list, row counts and sizes |
 | Grid | Arrows, `h` `j` `k` `l`, PgUp / PgDn | Move the cell cursor |
 | | `g` / `G`, `0` / `$` | First / last row, first / last column |
@@ -76,7 +81,7 @@ Press `?` at any time for the full key list.
 | | Enter, `e` | Edit the cell (Ctrl+N saves `NULL`), or open the BLOB dialog |
 | | `E` | Edit the cell in the multi-line editor |
 | | `s` | Sort by the column: ascending, descending, default order |
-| | `a` / `d` | Add / delete a row |
+| | `a` / `x` | Add / delete a row |
 | | `/` | Search all columns |
 | | `r` | Reload the page |
 | | Esc | Clear the search, then return to the table list |
@@ -90,10 +95,19 @@ Press `?` at any time for the full key list.
 | | Ctrl+A / Ctrl+D | Add / remove a column |
 | | Ctrl+S | Show the SQL, then create the table |
 | | Esc | Back, or close |
+| New index | Tab, Shift+Tab, Up, Down | Next / previous field |
+| | Space | Add the column to the index, or remove it |
+| | Left / Right | Ascending / descending |
+| | Ctrl+S | Show the SQL, then create the index |
+| SQL editor | Ctrl+S | Check and save |
+| | Ctrl+P | Preview the first rows (views only) |
+| | Esc | Close; asks first if the text was changed. Stops a change that is running; so does Ctrl+C, which then quits |
 | DDL | Arrows, PgUp / PgDn, `g` / `G` | Scroll |
 | | `w` | Save to a file |
 
-In the table list, `vw` marks a view, `vt` a virtual table and `sh` a shadow table (the storage behind a virtual table).
+In the table list, `vw` marks a view, `vt` a virtual table and `sh` a shadow table (the storage behind a virtual table). `ix` and `tr` mark the indexes and triggers of the table above them. Indexes that SQLite creates itself for `UNIQUE` and primary keys are not listed; the constraint is in the DDL of the table.
+
+**Changed in 0.3.0:** `d` used to delete a row and now shows the DDL, like `D`. Rows are deleted with `x`. The theme moved from `t` to `c`.
 
 ## Behaviour notes
 
@@ -105,6 +119,9 @@ In the table list, `vw` marks a view, `vt` a virtual table and `sh` a shadow tab
 - **Sorting** happens in SQLite over the whole table, not only the page on screen, so numbers sort before text and `NULL` comes first. It works together with search and paging, and is reset when another table is opened. After an edit the row may move to its new place; the cursor stays where it was. On large tables without an index on the column it takes time.
 - **BLOBs** are shown as size and first 8 bytes. A file can replace a BLOB up to 100 MB, after a confirmation that shows both sizes. An empty file is stored as an empty BLOB, not `NULL`. The open database and its helper files cannot be chosen. BLOB columns are not offered when adding a row, so a row in a table with a `NOT NULL` BLOB column without default cannot be added.
 - **New tables.** The form writes the SQL, and you can change it before it runs, for example to add foreign keys or `CHECK`. Only one `CREATE TABLE` statement is accepted; `CREATE TABLE ... AS SELECT`, temporary and virtual tables are not. `STRICT` is off by default because older programs (SQLite before 3.37) cannot open a file with [STRICT tables](https://www.sqlite.org/stricttables.html).
+- **Views, indexes and triggers.** SQLite cannot change them, so editing deletes the old one and creates the new one in one transaction; if anything fails, the old one stays. The triggers of an edited view are kept. Comments inside the statement are kept too, but SQLite does not store those before `CREATE` or after the last word. Nothing is saved if another program changed the object since you opened it.
+- **Checks before saving.** SQLite accepts views and triggers that use missing tables or columns, and reports the error only when they are used. For a trigger that means every matching change to the table fails. sqliteditor refuses them at once. It also refuses to change or delete something that a working trigger or foreign key needs; delete that trigger first.
+- **Large indexes.** Building an index on a large table takes time and blocks writing by other programs. Esc stops it, and nothing is changed. If the program is killed or its terminal is closed meanwhile, the next normal opening of the file undoes the unfinished change; keep the `-journal` file until then.
 - **Defaults in the form:** `now` means the current time in UTC, an expression goes in parentheses, and anything else is a value. In text columns `007` stays text.
 - **Empty strings.** Empty fields are left out when adding a row. Saving an unchanged empty input on a `NULL` cell changes nothing.
 - **Foreign keys are enforced**, although SQLite's default is off. Deleting a row therefore also applies `ON DELETE CASCADE`.
@@ -120,7 +137,10 @@ It does not protect the file from other programs; use file permissions for that.
 ## Limitations
 
 - One statement per action; there are no transactions or undo.
-- Tables can be created, but not changed or deleted.
+- Tables can be created, but not changed or deleted. Virtual tables cannot be created.
+- Views, indexes and triggers are deleted without undo. Other views that use a deleted or changed view are not checked.
+- In views and triggers, SQLite takes a misspelled name in double quotes for text. sqliteditor finds this only in indexes.
+- Views and triggers that use functions or collations of another program cannot be saved.
 - The multi-line editor gets slow with several thousand lines or lines of several hundred thousand characters.
 - Paging gets slower deep into very large tables, and search always reads the whole table.
 - Tables that need collations or extensions which are not built in cannot be fully read or edited.
@@ -138,11 +158,16 @@ It does not protect the file from other programs; use file permissions for that.
 | `database.go` | Opening files, table overview, paging, search and changes |
 | `value.go` | Value types, display text and typed input |
 | `sort.go` | Sorting by a column |
-| `editor.go` | Shared text area for the multi-line editor and the SQL of a new table |
+| `editor.go` | Shared text area for the multi-line editor and the SQL editors |
 | `multiline.go` | Multi-line cell editor |
 | `blob.go` | BLOBs to and from files |
 | `newtable.go` | Form and SQL check for new tables |
 | `ddl.go` | DDL view and saving it |
+| `objects.go` | Views, indexes and triggers: list entries, keys, deleting |
+| `newindex.go` | Form for a new index |
+| `sqledit.go` | SQL editor and preview for views, indexes and triggers |
+| `schemachange.go` | Checks a change of a view, index or trigger and runs it |
+| `sqltext.go` | Reads the parts of a `CREATE` statement |
 | `*_test.go` | Tests (`go test ./...`) |
 | `DESIGN.md` | Design decisions and their reasons |
 

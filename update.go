@@ -7,7 +7,7 @@ package main
 //   2. An open dialog receives all keys.
 //   3. The table filter, while being typed, receives all keys except
 //      navigation keys.
-//   4. Global keys (q, ?, Tab, t, z, D).
+//   4. Global keys (q, ?, Tab, c, z, d, D).
 //   5. The focused pane.
 //
 // Only one database command runs at a time; m.loading guards this.
@@ -43,10 +43,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// Keep the cursor on the same table across refreshes.
-		prev := ""
-		if t, ok := m.cursorTable(); ok {
-			prev = t.Name
-		}
+		prev, _ := m.cursorTable()
 		if m.db == nil {
 			m.setStatus(stInfo, "")
 		}
@@ -57,7 +54,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sqliteVersion = msg.Version
 		m.tableCursor = 0
 		for i, ti := range m.visibleTables() {
-			if m.tables[ti].Name == prev {
+			if m.tables[ti].same(prev) {
 				m.tableCursor = i
 			}
 		}
@@ -135,6 +132,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case blobMsg:
 		return m.handleBlobMsg(msg)
 
+	case objectMsg:
+		return m.handleObject(msg)
+
+	case indexColumnsMsg:
+		return m.handleIndexColumns(msg)
+
+	case schemaDoneMsg:
+		return m.handleSchemaDone(msg)
+
 	case tableCreatedMsg:
 		return m.handleTableCreated(msg)
 
@@ -144,6 +150,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		m.keySeq++
 		if msg.String() == "ctrl+c" {
+			if m.cancel != nil && !m.quitting {
+				// Quitting now would leave a half-written change and its
+				// journal on disk. A second Ctrl+C does not wait.
+				m.quitting = true
+				m.stopChange()
+				return m, nil
+			}
 			return m, tea.Quit
 		}
 		if msg.String() == "ctrl+v" && !m.loading && (m.oneLineInput() || m.sqlInput()) {
@@ -183,13 +196,13 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focus = focusTables
 		}
 		return m, nil
-	case "t":
+	case "c":
 		m.toggleTheme()
 		return m, nil
 	case "z":
 		m.zebra = !m.zebra
 		return m, nil
-	case "D":
+	case "d", "D":
 		// Table pane: the table under the cursor. Grid: the open table.
 		ref, ok := m.cur, m.loaded
 		if m.focus == focusTables {
@@ -256,13 +269,16 @@ func (m model) oneLineInput() bool {
 		return m.blobDlg.step == blobSaveName || m.blobDlg.step == blobOpenName
 	case dlgNewTable:
 		return !m.newTable.review && !m.newTable.confirm && m.newTable.input() != nil
+	case dlgNewIndex:
+		return m.newIndex.typing()
 	}
 	return false
 }
 
-// sqlInput reports whether typed text goes to the SQL of a new table.
+// sqlInput reports whether typed text goes to an SQL editor.
 func (m model) sqlInput() bool {
-	return m.dialog == dlgNewTable && m.newTable.review && !m.newTable.confirm
+	return m.dialog == dlgNewTable && m.newTable.review && !m.newTable.confirm ||
+		m.dialog == dlgSQL && m.sqlDlg.typing()
 }
 
 func (m *model) setStatus(k statusKind, s string) {
@@ -305,6 +321,9 @@ func (m model) visibleTables() []int {
 	f := strings.ToLower(strings.TrimSpace(m.filterInput.Value()))
 	out := make([]int, 0, len(m.tables))
 	for i, t := range m.tables {
+		if m.hideChildren && t.child() {
+			continue
+		}
 		if f == "" || strings.Contains(strings.ToLower(t.Name), f) {
 			out = append(out, i)
 		}
@@ -354,12 +373,20 @@ func (m model) updateTables(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.startLoad(refreshTables(m.db, m.path))
 	case "n":
 		return m.openNewTable()
+	case "v", "i", "t", "e", "x":
+		return m.objectKey(k.String())
+	case "o":
+		return m.toggleChildren(), nil
 	case "enter", "right", "l":
 		t, ok := m.cursorTable()
 		if !ok {
 			return m, nil
 		}
-		if m.loaded && t.Name == m.cur.Name {
+		if t.child() {
+			m.setStatus(stInfo, "")
+			return m.startLoad(fetchDDL(m.db, m.dbName, t))
+		}
+		if m.loaded && t.same(m.cur) {
 			m.focus = focusGrid
 			return m, nil
 		}
@@ -425,9 +452,9 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.setStatus(stInfo, "")
 
 	switch k.String() {
-	case "enter", "e", "E", "a", "d":
+	case "enter", "e", "E", "a", "x":
 		// A BLOB can be saved to a file even where nothing can be changed.
-		if r := m.readOnlyReason(); r != "" && !(k.String() != "a" && k.String() != "d" && m.onBlob()) {
+		if r := m.readOnlyReason(); r != "" && !(k.String() != "a" && k.String() != "x" && m.onBlob()) {
 			m.setStatus(stErr, "Not possible: "+r+".")
 			return m, nil
 		}
@@ -435,7 +462,7 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// These keys start a database command or a dialog about the current
 	// row; while a page is loading that row may be about to change.
 	switch k.String() {
-	case "enter", "e", "E", "a", "d", "s", "esc", ">", ".", "<", ",", "/", "r":
+	case "enter", "e", "E", "a", "x", "s", "esc", ">", ".", "<", ",", "/", "r":
 		if m.loading {
 			m.setStatus(stInfo, "Busy, please wait...")
 			return m, nil
@@ -550,7 +577,7 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "d":
+	case "x":
 		if len(m.rows) == 0 {
 			return m, nil
 		}
@@ -581,7 +608,8 @@ func (m *model) closeDialog() {
 	m.newTable.blur()
 }
 
-// refocusDialog restores input focus after a failed save.
+// refocusDialog restores input focus after a failed save, or when a dialog
+// comes back from behind another one.
 func (m model) refocusDialog() tea.Cmd {
 	switch m.dialog {
 	case dlgEdit:
@@ -592,6 +620,10 @@ func (m model) refocusDialog() tea.Cmd {
 		}
 	case dlgMultiline:
 		return m.multi.area.Focus()
+	case dlgNewIndex:
+		return m.newIndex.focus()
+	case dlgSQL:
+		return m.focusSQL()
 	}
 	return nil
 }
@@ -632,6 +664,15 @@ func (m model) updateDialog(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case dlgNewTable:
 		return m.updateNewTable(k)
+
+	case dlgNewIndex:
+		return m.updateNewIndex(k)
+
+	case dlgSQL:
+		return m.updateSQL(k)
+
+	case dlgDrop:
+		return m.updateDrop(k)
 
 	case dlgDDL:
 		return m.updateDDL(k)
@@ -742,6 +783,10 @@ func (m model) forwardToInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.forwardBlob(msg)
 	case m.dialog == dlgNewTable:
 		return m.forwardNewTable(msg)
+	case m.dialog == dlgNewIndex:
+		return m.forwardNewIndex(msg)
+	case m.dialog == dlgSQL:
+		return m.forwardSQL(msg)
 	case m.dialog == dlgEdit:
 		ti = &m.input
 	case m.dialog == dlgSearch:
@@ -768,7 +813,7 @@ func (m model) updateDDL(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setStatus(stInfo, "") // the "Saved to" message gives way to the position line
 	}
 	switch k.String() {
-	case "esc", "q", "D":
+	case "esc", "q", "d", "D":
 		m.dialog = dlgNone
 		m.setStatus(stInfo, "")
 		return m, nil

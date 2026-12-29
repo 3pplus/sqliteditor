@@ -37,6 +37,9 @@ func (m model) bodyHeight() int { return maxInt(6, m.height-chromeLines) }
 func (m model) sidebarWidth() int {
 	w := len("Tables") + 6
 	for _, t := range m.tables {
+		if t.child() && m.hideChildren {
+			continue
+		}
 		tw := width(t.Display()) + width(formatCount(t)) + width(t.tag()) + 6
 		w = maxInt(w, tw)
 	}
@@ -179,7 +182,13 @@ func (m model) viewHeaderBar() string {
 	parts := []string{}
 	if m.dbName != "" {
 		parts = append(parts, st.barText.Bold(true).Render(clean(m.dbName)))
-		info := []string{m.dbSize, fmt.Sprintf("%d tables/views", len(m.tables))}
+		n := 0
+		for _, t := range m.tables {
+			if !t.child() {
+				n++
+			}
+		}
+		info := []string{m.dbSize, fmt.Sprintf("%d tables/views", n)}
 		if m.sqliteVersion != "" {
 			info = append(info, "SQLite "+m.sqliteVersion)
 		}
@@ -222,6 +231,12 @@ func (m model) mode() string {
 		return "BLOB"
 	case dlgNewTable:
 		return "NEW TABLE"
+	case dlgNewIndex:
+		return "NEW INDEX"
+	case dlgSQL:
+		return "SQL"
+	case dlgDrop:
+		return "DELETE"
 	}
 	if m.focus == focusTables {
 		if m.filtering {
@@ -238,12 +253,15 @@ func (m model) viewStatusBar() string {
 	var info []string
 	if m.focus == focusTables {
 		if t, ok := m.cursorTable(); ok {
-			info = append(info, t.Display(), formatCount(t)+" rows")
+			info = append(info, t.Display())
+			if !t.child() {
+				info = append(info, formatCount(t)+" rows")
+			}
 			if t.Size != "" {
 				info = append(info, t.Size)
 			}
 			if t.Kind != kindTable {
-				info = append(info, t.Kind)
+				info = append(info, t.description())
 			}
 		}
 	} else if m.loaded {
@@ -323,14 +341,14 @@ func (m model) viewKeyHints() string {
 	case m.focus == focusTables && m.filtering:
 		s = keyHints("type", "filter", gl.ArrowsUD, "move", "enter", "done", "esc", "clear")
 	case m.focus == focusTables && m.readonly:
-		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "/", "filter", "?", "help", "D", "DDL", "tab", "data", "r", "refresh", "q", "quit")
+		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "/", "filter", "?", "help", "D", "DDL", "tab", "data", "o", "indexes/triggers", "r", "refresh", "q", "quit")
 	case m.focus == focusTables:
-		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "n", "new table", "/", "filter", "?", "help", "D", "DDL", "tab", "data", "r", "refresh", "q", "quit")
+		s = keyHints("enter", "open", "?", "help", "n", "new table", "v", "view", "i", "index", "t", "trigger", "e", "edit", "x", "delete", "/", "filter", "D", "DDL", "o", "hide", "q", "quit")
 	case m.readOnlyReason() != "":
 		s = keyHints(gl.Arrows, "move", "/", "search", "s", "sort", "?", "help", "< >", "page", "D", "DDL",
 			"tab", "tables", "z", "zebra", "q", "quit")
 	default:
-		s = keyHints(gl.Arrows, "move", "enter", "edit", "a", "add", "d", "delete", "s", "sort", "/", "search", "?", "help", "< >", "page",
+		s = keyHints(gl.Arrows, "move", "enter", "edit", "a", "add", "x", "delete", "s", "sort", "/", "search", "?", "help", "< >", "page",
 			"D", "DDL", "tab", "tables", "q", "quit")
 	}
 	return padLine(s, m.width)
@@ -404,12 +422,17 @@ func (m model) viewTablePane() string {
 		count := formatCount(t)
 		tag := t.tag()
 		nameW := iw - 2 - width(count) - 1 - width(tag)
+		lead := ""
+		if t.child() {
+			lead, tag = "  "+tag, ""
+			nameW = iw - 3 - width(lead)
+		}
 		name := t.Display()
 		if width(name) > nameW {
 			name = fit(name, nameW)
 		}
 		isCur := i == m.tableCursor
-		isOpen := m.loaded && t.Name == m.cur.Name
+		isOpen := m.loaded && t.same(m.cur)
 
 		base := st.row
 		if isCur && focused {
@@ -427,7 +450,7 @@ func (m model) viewTablePane() string {
 		countSt := base.Foreground(lipgloss.Color(st.pal.Muted))
 
 		pad := maxInt(0, nameW-width(name))
-		line := base.Render(" ") + relSt.Render(name) +
+		line := base.Render(" ") + countSt.Render(lead) + relSt.Render(name) +
 			countSt.Render(tag) + base.Render(strings.Repeat(" ", pad+1)) + countSt.Render(count) + base.Render(" ")
 		lines = append(lines, padLine(line, iw))
 	}
@@ -617,6 +640,12 @@ func (m model) viewDialog() string {
 		return m.viewBlob()
 	case dlgNewTable:
 		return m.viewNewTable()
+	case dlgNewIndex:
+		return m.viewNewIndex()
+	case dlgSQL:
+		return m.viewSQL()
+	case dlgDrop:
+		return m.viewDrop()
 	}
 	return ""
 }
@@ -796,16 +825,20 @@ func (m model) helpLines() []string {
 	return []string{
 		h("Keys"),
 		k("tab", "switch between table list and data"),
-		k("t", "toggle dark / light theme"),
+		k("c", "toggle dark / light theme"),
 		k("z", "toggle zebra striping"),
 		k("?", "this help"),
 		k("q / ctrl+c", "quit"),
 		k(gl.ArrowsUD+" j k", "move"),
-		k("enter l", "open table"),
+		k("enter l", "open table or view, show index or trigger"),
 		k("/", "filter tables (esc clears)"),
 		k("r", "refresh counts and sizes"),
-		k("n", "create a new table"),
-		k("D", "show DDL of the table under the cursor"),
+		k("n / v", "new table / new view"),
+		k("i / t", "new index / trigger on the selected table"),
+		k("e", "edit view, index or trigger"),
+		k("x", "delete view, index or trigger"),
+		k("o", "hide or show indexes and triggers"),
+		k("d D", "show DDL of the entry under the cursor"),
 		k(gl.Arrows+" h j k l", "move cell cursor"),
 		k("g G / 0 $", "first/last row, first/last column"),
 		k("pgup pgdn", "one screen up/down"),
@@ -813,11 +846,11 @@ func (m model) helpLines() []string {
 		k("enter e", "edit cell, or save / replace a BLOB"),
 		k("E", "edit text in the multi-line editor"),
 		k("ctrl+n", "set NULL (in the edit dialogs)"),
-		k("a / d", "add row / delete row"),
+		k("a / x", "add row / delete row"),
 		k("/", "search all columns"),
 		k("s", "sort by column: up, down, default"),
 		k("r", "reload page"),
-		k("D", "show DDL (w saves it to a file)"),
+		k("d D", "show DDL (w saves it to a file)"),
 		k("esc", "clear search, then back to tables"),
 		"--------",
 		h("SPDX-License-Identifier: BSD-2-Clause"),

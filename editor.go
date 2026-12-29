@@ -1,9 +1,10 @@
 package main
 
-// The multi-line text editor, shared by the cell editor (multiline.go) and
-// the SQL review of a new table (newtable.go).
+// The multi-line text editor, shared by the cell editor (multiline.go), the
+// SQL review of a new table (newtable.go) and the SQL editor (sqledit.go).
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -65,4 +66,37 @@ func updateArea(ta textarea.Model, k tea.KeyMsg) (textarea.Model, tea.Cmd) {
 		}
 	}
 	return ta.Update(k)
+}
+
+// updateSQLArea passes a message to an editor for SQL. Input beyond the
+// editor's line limit is refused: the editor would cut it silently.
+func (m *model) updateSQLArea(ta *textarea.Model, msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	before := ta.Value()
+	if k, ok := msg.(tea.KeyMsg); ok {
+		if k.Paste && strings.ContainsRune(string(k.Runes), '\t') {
+			m.setStatus(stErr, "Tabs in the pasted text were replaced by spaces.")
+		}
+		*ta, cmd = updateArea(*ta, k)
+	} else {
+		*ta, cmd = ta.Update(msg)
+	}
+	if ta.LineCount() >= areaMaxLines {
+		ta.SetValue(before)
+		m.setStatus(stErr, fmt.Sprintf("Refused: the SQL must have fewer than %s lines.", groupInt(areaMaxLines)))
+	}
+	return cmd
+}
+
+// editorMessage is what stands below the form or SQL of a new-table or SQL
+// dialog: a question, an error of at most the given lines, or help.
+func (m model) editorMessage(w, most int, asking bool, question, help string) []string {
+	switch {
+	case asking:
+		return []string{st.warn.Render(fit(question, w))}
+	case m.statusKind == stErr && m.status != "":
+		lines := m.dialogError(w)
+		return lines[:clamp(most, 1, len(lines))]
+	}
+	return []string{st.muted.Render(fit(help, w))}
 }
