@@ -64,7 +64,9 @@ func buildDDL(ctx context.Context, db *sql.DB, dbName string, ref tableRef) (str
 // defaultDDLPath proposes a file in the system temp directory, for example
 // /tmp/sqliteditor-app.db-orders-20261226-2340.sql. Characters that are not
 // allowed in Windows file names are replaced by '_'.
-func defaultDDLPath(dbName string, ref tableRef) string {
+func defaultDDLPath(dbName string, ref tableRef) string { return filePath(dbName, ref, "sql") }
+
+func filePath(dbName string, ref tableRef, ext string) string {
 	safe := func(s string) string {
 		return strings.Map(func(r rune) rune {
 			if r < 0x20 || strings.ContainsRune(`<>:"/\|?* `, r) {
@@ -73,8 +75,8 @@ func defaultDDLPath(dbName string, ref tableRef) string {
 			return r
 		}, s)
 	}
-	file := fmt.Sprintf("sqliteditor-%s-%s-%s.sql",
-		safe(dbName), safe(ref.Name), time.Now().Format("20060102-1504"))
+	file := fmt.Sprintf("sqliteditor-%s-%s-%s.%s",
+		safe(dbName), safe(ref.Name), time.Now().Format("20060102-1504"), ext)
 	return filepath.Join(os.TempDir(), file)
 }
 

@@ -219,9 +219,22 @@ Sizes come from `dbstat` with `name = ?`, which visits only the pages of that ta
 
 "VACUUM would free" is the freelist. The unused space inside pages is shown per table; `VACUUM` frees a part of it that cannot be known in advance, hence "or more".
 
-## 25. Testing done for 0.4.0
+## 25. CSV export (`export.go`)
+
+The user wants the export in both programs with the same key (`w`) and the same format. The format was decided for pgeditor ("keep the comma format"): what PostgreSQL's `COPY ... (FORMAT csv, HEADER)` writes. There the server produces it. SQLite has no such command in the library, only in its separate shell program, so `writeCSV` does it here. Go's `encoding/csv` is not used because it cannot write an empty text as `""`, and then `NULL` and an empty text would look the same.
+
+- The conditions and the order come from `searchClause` and `orderClause`, which the pages use too, so the file always matches the screen.
+- One query, written row by row: the size is not limited by memory, and the file is a consistent state of the table. The cost is a read lock for the whole export.
+- Declared types are removed with `CASE`, as for the pages; otherwise the driver would turn `DATETIME` text into time values and change it.
+- Reals keep their decimal point (`1.0`), as on screen. PostgreSQL writes `1`; both read as the same number.
+- BLOBs are written like `bytea`. A text that itself begins with `\x` looks the same in the file; the format has no types.
+- Text is not checked or changed: invalid UTF-8 in the database is also in the file, and formula characters stay.
+- The file is written under a temporary name and renamed (`writeFileWith`). New files get mode 0600, since an export can contain personal data. The open database and its helper files are refused as targets.
+
+## 26. Testing done for 0.4.0
 
 - `go test ./...` and `go test -race ./...`: the values of the dialog for tables, indexes on expressions, automatic indexes, views, free pages, before and after `ANALYZE`; the dialog on every kind of entry with `--readonly` at 40x10 and 80x24 (file unchanged byte for byte, screen size exact).
+- CSV export: `NULL`, empty text, quotes, commas, line breaks, dates, reals, BLOBs, views, `--readonly`, search with sorting over several pages, existing files, refused targets, Esc and Ctrl+C during an endless query, screen sizes down to 40x10. The same text and integer data was exported by PostgreSQL 18.7 with pgeditor's options and compared byte for byte, and PostgreSQL read the sqliteditor file back without a difference.
 - The size check found that the frame was 2 cells too wide in terminals narrower than 42 columns; fixed.
 - In a terminal on Linux at 100x24 and 40x10 (`--ascii --readonly`): the statistics of a table.
 - Cross-compiled for Linux, FreeBSD and Windows (amd64); not run on FreeBSD or Windows. Not tested: reaching the time limits on a very large file.

@@ -226,6 +226,8 @@ func (m model) mode() string {
 		return "DDL"
 	case dlgStats:
 		return "STATISTICS"
+	case dlgExport:
+		return "EXPORT"
 	case dlgSave:
 		return "SAVE"
 	case dlgMultiline:
@@ -348,11 +350,11 @@ func (m model) viewKeyHints() string {
 	case m.focus == focusTables:
 		s = keyHints("enter", "open", "?", "help", "n", "new table", "v", "view", "i", "index", "t", "trigger", "e", "edit", "x", "delete", "/", "filter", "D", "DDL", "p", "statistics", "o", "hide", "q", "quit")
 	case m.readOnlyReason() != "":
-		s = keyHints(gl.Arrows, "move", "/", "search", "s", "sort", "?", "help", "< >", "page", "D", "DDL", "p", "statistics",
+		s = keyHints(gl.Arrows, "move", "/", "search", "s", "sort", "?", "help", "< >", "page", "w", "CSV", "D", "DDL", "p", "statistics",
 			"tab", "tables", "z", "zebra", "q", "quit")
 	default:
 		s = keyHints(gl.Arrows, "move", "enter", "edit", "a", "add", "x", "delete", "s", "sort", "/", "search", "?", "help", "< >", "page",
-			"D", "DDL", "p", "statistics", "tab", "tables", "q", "quit")
+			"w", "CSV", "D", "DDL", "p", "statistics", "tab", "tables", "q", "quit")
 	}
 	return padLine(s, m.width)
 }
@@ -637,6 +639,8 @@ func (m model) viewDialog() string {
 		return m.viewDDL()
 	case dlgStats:
 		return m.viewStats()
+	case dlgExport:
+		return m.viewExport()
 	case dlgSave:
 		return m.viewSave()
 	case dlgMultiline:
@@ -855,6 +859,7 @@ func (m model) helpLines() []string {
 		k("a / x", "add row / delete row"),
 		k("/", "search all columns"),
 		k("s", "sort by column: up, down, default"),
+		k("w", "export all matching rows to a CSV file"),
 		k("r", "reload page"),
 		k("d D", "show DDL (w saves it to a file)"),
 		k("p", "statistics of the table and the database"),

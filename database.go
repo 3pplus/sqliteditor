@@ -307,6 +307,42 @@ next:
 	return ""
 }
 
+// searchClause returns the WHERE of a page or an export, or "".
+func searchClause(cols []colInfo, search string) (string, []any) {
+	if search == "" {
+		return "", nil
+	}
+	parts := make([]string, len(cols))
+	for i, c := range cols {
+		q := "t." + quote(c.Name)
+		parts[i] = fmt.Sprintf("CASE typeof(%s) WHEN 'blob' THEN 0 ELSE sqliteditor_match(%s, ?1) END", q, q)
+	}
+	return " WHERE " + strings.Join(parts, " OR "), []any{strings.ToLower(search)}
+}
+
+// orderClause returns the ORDER BY of a page or an export, or "".
+func orderClause(ref tableRef, cols []colInfo, pk []string, sort sortOrder) string {
+	var order []string
+	// The key and the rowid keep equal values in a fixed order. They stay
+	// ascending after a descending sort: on a large table with many equal
+	// values the opposite direction is several times slower.
+	if s := sort.orderBy(); s != "" {
+		order = append(order, s)
+	}
+	for _, c := range pk {
+		if c != sort.Column {
+			order = append(order, "t."+quote(c))
+		}
+	}
+	if rowid := rowidName(ref, cols); rowid != "" {
+		order = append(order, "t."+rowid) // also makes NULL keys stable
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	return " ORDER BY " + strings.Join(order, ", ")
+}
+
 func loadTable(db *sql.DB, ref tableRef, page int, search string, sort sortOrder) tea.Cmd {
 	return func() tea.Msg { return readPage(context.Background(), db, ref, page, search, sort) }
 }
@@ -323,17 +359,7 @@ func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search st
 	}
 	sort = sort.checked(cols)
 
-	where := ""
-	var args []any
-	if search != "" {
-		parts := make([]string, len(cols))
-		for i, c := range cols {
-			q := "t." + quote(c.Name)
-			parts[i] = fmt.Sprintf("CASE typeof(%s) WHEN 'blob' THEN 0 ELSE sqliteditor_match(%s, ?1) END", q, q)
-		}
-		where = " WHERE " + strings.Join(parts, " OR ")
-		args = append(args, strings.ToLower(search))
-	}
+	where, args := searchClause(cols, search)
 
 	var total int64
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+qualified(ref)+" AS t"+where, args...).Scan(&total); err != nil {
@@ -348,7 +374,7 @@ func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search st
 	// Three expressions per column: storage class, value, blob length. The
 	// CASE also removes the declared type from the result; otherwise the
 	// driver would turn DATE and DATETIME text into time values.
-	var sel, order []string
+	var sel []string
 	rowid := rowidName(ref, cols)
 	if rowid != "" {
 		sel = append(sel, "t."+rowid)
@@ -366,24 +392,7 @@ func readPage(ctx context.Context, db *sql.DB, ref tableRef, page int, search st
 			fmt.Sprintf("CASE typeof(%s) WHEN 'blob' THEN %s ELSE %s END", q, blob, q),
 			fmt.Sprintf("CASE typeof(%s) WHEN 'blob' THEN length(%s) ELSE 0 END", q, q))
 	}
-	// The key and the rowid keep equal values in a fixed order. They stay
-	// ascending after a descending sort: on a large table with many equal
-	// values the opposite direction is several times slower.
-	if s := sort.orderBy(); s != "" {
-		order = append(order, s)
-	}
-	for _, c := range pk {
-		if c != sort.Column {
-			order = append(order, "t."+quote(c))
-		}
-	}
-	if rowid != "" {
-		order = append(order, "t."+rowid) // also makes NULL keys stable
-	}
-	query := "SELECT " + strings.Join(sel, ", ") + " FROM " + qualified(ref) + " AS t" + where
-	if len(order) > 0 {
-		query += " ORDER BY " + strings.Join(order, ", ")
-	}
+	query := "SELECT " + strings.Join(sel, ", ") + " FROM " + qualified(ref) + " AS t" + where + orderClause(ref, cols, pk, sort)
 	query += fmt.Sprintf(" LIMIT %d OFFSET %d", pageSize, page*pageSize)
 
 	rs, err := db.QueryContext(ctx, query, args...)

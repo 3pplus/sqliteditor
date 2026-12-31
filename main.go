@@ -11,6 +11,7 @@ package main
 //   database.go opening the file; SQL for listing, loading and editing
 //   value.go    SQLite values: storage classes, display text, typed input
 //   ddl.go      DDL from sqlite_schema, and saving it
+//   export.go   CSV export
 //   objects.go  indexes, triggers and views: list entries, keys, deleting
 //   sqledit.go  SQL editor for views, triggers and indexes
 //   newindex.go form for a new index
@@ -129,6 +130,7 @@ const (
 	dlgSQL       // sqledit.go
 	dlgDrop      // objects.go
 	dlgStats     // stats.go
+	dlgExport    // export.go
 )
 
 type statusKind int
@@ -210,8 +212,9 @@ type model struct {
 	sqlDlg   sqlEditState   // sqledit.go
 	dropObj  schemaObject   // objects.go: waiting for y/n
 
-	cancel context.CancelFunc // stops the running schema change
+	cancel context.CancelFunc // stops the running schema change, preview or export
 	stats  statsState         // stats.go
+	export exportState        // export.go
 }
 
 type openedMsg struct {

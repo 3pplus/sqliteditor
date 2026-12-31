@@ -19,6 +19,7 @@ Current version: **0.4.0**
 - Case-insensitive search across all columns, including umlauts and other non-ASCII letters.
 - Views, virtual tables and their shadow tables can be browsed (read-only).
 - Shows the DDL with indexes and triggers (`d`) and saves it to a `.sql` file (`w`).
+- Export a table or view, or the result of a search, to a CSV file (`w`).
 - Statistics (`p`): sizes of a table and its indexes, average row size, unused space, and the state of the database file.
 - Dark and light themes, and an ASCII-only mode.
 
@@ -93,6 +94,7 @@ Press `?` at any time for the full key list.
 | | `s` | Sort by the column: ascending, descending, default order |
 | | `a` / `x` | Add / delete a row |
 | | `/` | Search all columns |
+| | `w` | Export all matching rows to a CSV file |
 | | `r` | Reload the page |
 | | Esc | Clear the search, then return to the table list |
 | Multi-line editor | Enter / Ctrl+S | New line / save |
@@ -137,11 +139,13 @@ In the table list, `vw` marks a view, `vt` a virtual table and `sh` a shadow tab
 - **Foreign keys are enforced**, although SQLite's default is off. Deleting a row therefore also applies `ON DELETE CASCADE`.
 - **Row counts and sizes** have time limits, so that large files open quickly. `?` means the count took too long; a missing size means the same.
 - **Statistics** are read from the file when you press `p`. Counting the rows and measuring the sizes stop after 3 seconds each; what is missing then says so. "Average row size" is the stored data without SQLite's page overhead. The space that `VACUUM` would free counts only pages that are completely empty, so it can be more. sqliteditor does not run `VACUUM` or `ANALYZE` itself. For a view or trigger only the database part is shown.
+- **CSV export** writes all rows that match the search, in the order on screen, not only the page. The key and the format are the same as in [pgeditor](https://github.com/3pplus/pgeditor): UTF-8 with a header line, commas and `\n` line ends. `NULL` is an empty field and an empty text is `""`, so PostgreSQL can read the file with `COPY ... FROM ... WITH (FORMAT csv, HEADER)`. Text, dates included, is written as it is stored; BLOBs are hexadecimal (`\x...`). New files can only be read by you (mode `0600`). Esc stops the export and leaves no partial file. While it runs, other programs may have to wait before they can write to the database.
+- **CSV in Excel.** With German regional settings Excel expects semicolons. Use Data > From Text/CSV there instead of a double click. Text that begins with `=` is exported unchanged, and Excel may run it as a formula.
 - **Locks.** If another program is writing, sqliteditor waits up to 5 seconds and then shows the error. Your input is kept.
 
 ## Read-only mode
 
-With `--readonly` SQLite opens the file in read-only mode, so no statement can change it, whatever the interface does. Saving DDL or a BLOB to a separate file still works; the database and its helper files are refused as targets.
+With `--readonly` SQLite opens the file in read-only mode, so no statement can change it, whatever the interface does. Saving CSV, DDL or a BLOB to a separate file still works; the database and its helper files are refused as targets.
 
 It does not protect the file from other programs; use file permissions for that. A database in WAL mode needs its `-wal` and `-shm` helper files even for reading. SQLite creates them next to the database if they are missing, and opening fails with an explanation if the folder is not writable.
 
@@ -173,6 +177,7 @@ It does not protect the file from other programs; use file permissions for that.
 | `multiline.go` | Multi-line cell editor |
 | `blob.go` | BLOBs to and from files |
 | `newtable.go` | Form and SQL check for new tables |
+| `export.go` | CSV export |
 | `stats.go` | Statistics |
 | `ddl.go` | DDL view and saving it |
 | `objects.go` | Views, indexes and triggers: list entries, keys, deleting |

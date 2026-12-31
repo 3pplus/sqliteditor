@@ -94,6 +94,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statsMsg:
 		return m.handleStats(msg)
 
+	case exportMsg:
+		return m.handleExport(msg)
+
 	case ddlMsg:
 		m.loading = false
 		if msg.Err != nil {
@@ -271,6 +274,8 @@ func (m model) oneLineInput() bool {
 		return len(m.form) > 0
 	case dlgSave:
 		return !m.saveConfirm
+	case dlgExport:
+		return !m.export.confirm
 	case dlgBlob:
 		return m.blobDlg.step == blobSaveName || m.blobDlg.step == blobOpenName
 	case dlgNewTable:
@@ -311,6 +316,7 @@ func (m *model) toggleTheme() {
 	restyleInput(&m.searchInput)
 	restyleInput(&m.filterInput)
 	restyleInput(&m.saveInput)
+	restyleInput(&m.export.input)
 	for i := range m.form {
 		restyleInput(&m.form[i])
 	}
@@ -468,7 +474,7 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// These keys start a database command or a dialog about the current
 	// row; while a page is loading that row may be about to change.
 	switch k.String() {
-	case "enter", "e", "E", "a", "x", "s", "esc", ">", ".", "<", ",", "/", "r":
+	case "enter", "e", "E", "a", "x", "s", "w", "esc", ">", ".", "<", ",", "/", "r":
 		if m.loading {
 			m.setStatus(stInfo, "Busy, please wait...")
 			return m, nil
@@ -533,6 +539,9 @@ func (m model) updateGrid(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "s":
 		return m.cycleSort()
+
+	case "w":
+		return m.openExport()
 
 	case "enter", "e", "E":
 		if len(m.rows) == 0 {
@@ -606,6 +615,7 @@ func (m *model) closeDialog() {
 	m.input.Blur()
 	m.searchInput.Blur()
 	m.saveInput.Blur()
+	m.export.input.Blur()
 	for i := range m.form {
 		m.form[i].Blur()
 	}
@@ -685,6 +695,9 @@ func (m model) updateDialog(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case dlgStats:
 		return m.updateStats(k)
+
+	case dlgExport:
+		return m.updateExport(k)
 
 	case dlgSave:
 		return m.updateSave(k)
@@ -800,6 +813,8 @@ func (m model) forwardToInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ti = &m.input
 	case m.dialog == dlgSearch:
 		ti = &m.searchInput
+	case m.dialog == dlgExport:
+		ti = &m.export.input
 	case m.dialog == dlgSave:
 		ti = &m.saveInput
 	case m.dialog == dlgInsert && len(m.form) > 0:

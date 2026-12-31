@@ -540,11 +540,11 @@ func TestChangeCancel(t *testing.T) {
 		for _, wait := range []time.Duration{0, 50 * time.Millisecond, 400 * time.Millisecond} {
 			ctx, cancel := context.WithCancel(bg)
 			var stopped time.Time
-			timer := time.AfterFunc(wait, func() { stopped = time.Now(); cancel() })
+			stop := func() { stopped = time.Now(); cancel() }
 			if wait == 0 {
-				timer.Stop()
-				stopped = time.Now()
-				cancel()
+				stop()
+			} else {
+				time.AfterFunc(wait, stop)
 			}
 			_, err := runSchemaChange(ctx, db, c)
 			if !errors.Is(err, context.Canceled) {

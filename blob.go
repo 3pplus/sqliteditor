@@ -546,11 +546,17 @@ func saveBlob(db *sql.DB, dbPath string, ref tableRef, cols []colInfo, pk []stri
 	}
 }
 
-// writeFile writes to a temporary file in the same folder and renames it, so
-// that a full disk or an error leaves an existing file as it was. The new
-// file gets the permissions of the old one.
-func writeFile(path string, data []byte, old os.FileInfo) (err error) {
-	perm := os.FileMode(0o644)
+func writeFile(path string, data []byte, old os.FileInfo) error {
+	return writeFileWith(path, old, 0o644, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// writeFileWith writes to a temporary file in the same folder and renames it,
+// so that a full disk, an error or Esc leaves an existing file as it was. The
+// new file gets the permissions of the old one, or perm.
+func writeFileWith(path string, old os.FileInfo, perm os.FileMode, write func(io.Writer) error) (err error) {
 	if old != nil {
 		perm = 0o600 // until the old permissions are set
 	}
@@ -565,7 +571,7 @@ func writeFile(path string, data []byte, old os.FileInfo) (err error) {
 			os.Remove(tmp)
 		}
 	}()
-	if _, err = f.Write(data); err != nil {
+	if err = write(f); err != nil {
 		return err
 	}
 	if err = f.Sync(); err != nil {
