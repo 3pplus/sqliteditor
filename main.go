@@ -128,6 +128,7 @@ const (
 	dlgNewIndex  // newindex.go
 	dlgSQL       // sqledit.go
 	dlgDrop      // objects.go
+	dlgStats     // stats.go
 )
 
 type statusKind int
@@ -210,6 +211,7 @@ type model struct {
 	dropObj  schemaObject   // objects.go: waiting for y/n
 
 	cancel context.CancelFunc // stops the running schema change
+	stats  statsState         // stats.go
 }
 
 type openedMsg struct {

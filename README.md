@@ -2,7 +2,7 @@
 
 A small, keyboard-driven terminal UI (TUI) for browsing and editing SQLite tables. It is written in Go with [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) (no C compiler needed), [Bubble Tea](https://github.com/charmbracelet/bubbletea) and [Lip Gloss](https://github.com/charmbracelet/lipgloss). It is the SQLite sibling of [pgeditor](https://github.com/3pplus/pgeditor) and uses the same layout and keys.
 
-Current version: **0.3.0**
+Current version: **0.4.0**
 
 ## Features
 
@@ -19,6 +19,7 @@ Current version: **0.3.0**
 - Case-insensitive search across all columns, including umlauts and other non-ASCII letters.
 - Views, virtual tables and their shadow tables can be browsed (read-only).
 - Shows the DDL with indexes and triggers (`d`) and saves it to a `.sql` file (`w`).
+- Statistics (`p`): sizes of a table and its indexes, average row size, unused space, and the state of the database file.
 - Dark and light themes, and an ASCII-only mode.
 
 ## Install
@@ -27,7 +28,13 @@ Current version: **0.3.0**
 go install github.com/3pplus/sqliteditor@latest
 ```
 
-Or build from source:
+This puts the program into `~/go/bin` (or `$GOBIN`, or `$GOPATH/bin`, if set). If the shell does not find it afterwards, add the directory to your `PATH`:
+
+```sh
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
+
+Use `@v0.4.0` instead of `@latest` for exactly this version. Or build from source:
 
 ```sh
 git clone https://github.com/3pplus/sqliteditor.git
@@ -35,7 +42,9 @@ cd sqliteditor
 go build -o sqliteditor
 ```
 
-`buildall.sh` cross-compiles for Linux, FreeBSD and Windows (amd64) into `dist/`.
+`buildall.sh` cross-compiles for Linux, FreeBSD and Windows (amd64) into `dist/`. It puts the SBOM of each system next to its archive, and the checksums of all files into `SHA256SUMS`.
+
+The SBOMs in `sbom/` (CycloneDX) list all modules in the program with versions, checksums and licenses, one file per system. After changing dependencies or `VERSION`, run `./sbom.sh`, look at `git diff sbom`, and commit; `buildall.sh` stops if they are outdated. `sbom.sh` needs internet access and Go 1.26 or later, because Go downloads the generator [cyclonedx-gomod](https://github.com/CycloneDX/cyclonedx-gomod) (Apache-2.0). It is not part of the program.
 
 ## Usage
 
@@ -65,6 +74,7 @@ Press `?` at any time for the full key list.
 |---|---|---|
 | Everywhere | Tab | Switch between the table list and the grid |
 | | `d` or `D` | Show the DDL |
+| | `p` | Statistics of the table or index, and of the database |
 | | `c` / `z` | Toggle colour theme / zebra striping |
 | | `?` / `q` | Help / quit |
 | Table list | Arrows, `j` `k`, PgUp / PgDn, `g` / `G` | Move |
@@ -126,6 +136,7 @@ In the table list, `vw` marks a view, `vt` a virtual table and `sh` a shadow tab
 - **Empty strings.** Empty fields are left out when adding a row. Saving an unchanged empty input on a `NULL` cell changes nothing.
 - **Foreign keys are enforced**, although SQLite's default is off. Deleting a row therefore also applies `ON DELETE CASCADE`.
 - **Row counts and sizes** have time limits, so that large files open quickly. `?` means the count took too long; a missing size means the same.
+- **Statistics** are read from the file when you press `p`. Counting the rows and measuring the sizes stop after 3 seconds each; what is missing then says so. "Average row size" is the stored data without SQLite's page overhead. The space that `VACUUM` would free counts only pages that are completely empty, so it can be more. sqliteditor does not run `VACUUM` or `ANALYZE` itself. For a view or trigger only the database part is shown.
 - **Locks.** If another program is writing, sqliteditor waits up to 5 seconds and then shows the error. Your input is kept.
 
 ## Read-only mode
@@ -162,6 +173,7 @@ It does not protect the file from other programs; use file permissions for that.
 | `multiline.go` | Multi-line cell editor |
 | `blob.go` | BLOBs to and from files |
 | `newtable.go` | Form and SQL check for new tables |
+| `stats.go` | Statistics |
 | `ddl.go` | DDL view and saving it |
 | `objects.go` | Views, indexes and triggers: list entries, keys, deleting |
 | `newindex.go` | Form for a new index |
@@ -170,6 +182,7 @@ It does not protect the file from other programs; use file permissions for that.
 | `sqltext.go` | Reads the parts of a `CREATE` statement |
 | `*_test.go` | Tests (`go test ./...`) |
 | `DESIGN.md` | Design decisions and their reasons |
+| `sbom/`, `sbom.sh` | SBOMs and the script that creates them |
 
 ## License
 

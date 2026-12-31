@@ -91,6 +91,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.fixScroll()
 		return m, nil
 
+	case statsMsg:
+		return m.handleStats(msg)
+
 	case ddlMsg:
 		m.loading = false
 		if msg.Err != nil {
@@ -202,7 +205,7 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "z":
 		m.zebra = !m.zebra
 		return m, nil
-	case "d", "D":
+	case "d", "D", "p":
 		// Table pane: the table under the cursor. Grid: the open table.
 		ref, ok := m.cur, m.loaded
 		if m.focus == focusTables {
@@ -212,6 +215,9 @@ func (m model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.setStatus(stInfo, "")
+		if msg.String() == "p" {
+			return m.startLoad(fetchStats(m.db, ref))
+		}
 		return m.startLoad(fetchDDL(m.db, m.dbName, ref))
 	}
 	if m.focus == focusTables {
@@ -676,6 +682,9 @@ func (m model) updateDialog(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case dlgDDL:
 		return m.updateDDL(k)
+
+	case dlgStats:
+		return m.updateStats(k)
 
 	case dlgSave:
 		return m.updateSave(k)

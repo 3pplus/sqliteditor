@@ -8,6 +8,7 @@
 #   TARGETS="linux/amd64 windows/amd64" ./buildall.sh
 #
 # Output: dist/sqliteditor-<version>-<os>-<arch>.tar.gz (.zip for Windows)
+#         dist/sqliteditor-<version>-<os>-<arch>.cdx.json (SBOM, from sbom/)
 #         dist/SHA256SUMS
 
 set -eu
@@ -45,7 +46,29 @@ go vet ./...
 mkdir -p "$OUT"
 rm -rf "$OUT"/* # keeps the tracked dist/.gitignore
 
+MODULE="$(go list -m)"
 SUPPORTED="$(go tool dist list)"
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# check_sbom binary sbom: the committed SBOM must list this version and exactly
+# the modules in the binary. SQLite has no slash in its name; it is not a module.
+check_sbom() {
+	[ -f "$2" ] || die "$2 is missing, run ./sbom.sh for this target"
+	{
+		echo "$MODULE v$VERSION"
+		go version -m "$1" | awk '$1 == "dep" { print $2, $3 }'
+	} | sort > "$TMP/binary"
+	awk -F '"' '
+		/^      "name": / { name = $4 }
+		/^      "version": / && name ~ /\// { print name, $4 }
+	' "$2" | sort > "$TMP/sbom"
+	if ! diff "$TMP/sbom" "$TMP/binary" >&2; then
+		die "$2 is outdated (< SBOM, > program), run ./sbom.sh and commit"
+	fi
+}
 
 for target in $TARGETS; do
 	os="${target%/*}"
@@ -66,6 +89,9 @@ for target in $TARGETS; do
 	CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
 		go build -trimpath -ldflags "-s -w" -o "$stage/$bin" .
 
+	check_sbom "$stage/$bin" "sbom/$os-$arch.cdx.json"
+	cp "sbom/$os-$arch.cdx.json" "$OUT/$name.cdx.json"
+
 	for f in README.md LICENSE LICENSE.md VERSION; do
 		[ -f "$f" ] && cp "$f" "$stage/"
 	done
@@ -83,8 +109,7 @@ done
 echo "==> checksums"
 (
 	cd "$OUT"
-	sha256_file ./*.tar.gz ./*.zip 2>/dev/null > SHA256SUMS || \
-		sha256_file ./*.tar.gz > SHA256SUMS || \
+	sha256_file ./*.* > SHA256SUMS ||
 		echo "    note: no sha256 tool found, skipping checksums"
 )
 

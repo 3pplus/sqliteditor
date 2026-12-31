@@ -2,7 +2,7 @@
 
 Decisions and their reasons, for future developers and AI coding agents. When you change one of these behaviours, update the matching section.
 
-Version covered: **0.3.0**
+Version covered: **0.4.0**
 
 ## 1. Origin and scope
 
@@ -94,7 +94,19 @@ Table names, column names and declared types can contain any character in SQLite
 
 ## 12. Build script
 
-`buildall.sh` empties `dist/` but keeps `dist/.gitignore`, which is tracked. pgeditor's version of the script deletes it with the folder.
+`buildall.sh` empties `dist/` but keeps `dist/.gitignore`, which is tracked.
+
+**SBOM:** one CycloneDX file per system in `sbom/`, written by `sbom.sh` with cyclonedx-gomod (Apache-2.0).
+
+- The files are committed: they are visible on GitHub, also for users of `go install`, a normal build does not need the generator, and a wrong licence shows up in `git diff`. Detected licences are guesses, so look at them.
+- A committed file can be outdated. `buildall.sh` therefore compares version and modules with each binary (`go version -m`) and stops if they differ.
+- They are made from a binary (`bin` mode), so they list what is really inside. Windows needs more modules than Linux.
+- They hold no checksum of the binary and no build data. The binary contains the git commit, so committing its checksum would change it. `SHA256SUMS` covers the archives. Without serial number and time, the files change only when the program does.
+- The Go standard library is left out: its version depends on the Go that builds the program. `go version -m` shows it.
+- The generator's version is fixed. It is built into a temporary directory and never enters `go.mod`.
+- SQLite is added by the script. It is translated to Go inside `modernc.org/sqlite`, so the generator does not see it, and a scanner could not report a problem in SQLite. The version is read from that module.
+- The generator reports wrong licences for `modernc.org/sqlite` (Apache-2.0) and `modernc.org/libc` (MIT). The script corrects both to BSD 3-Clause, and stops if their licence files no longer match.
+- Checked for 0.4.0: the files pass the CycloneDX 1.6 schema, and the licences were compared with the licence file (or README) of each module. The build stops for a changed version, a missing module, a wrong module version and a missing file. The scripts were run on Linux only.
 
 ## 13. Multi-line editor (`multiline.go`, `editor.go`)
 
@@ -198,3 +210,18 @@ Known limits: `"typo"` in views and triggers is still taken as text, as no check
 - In an emulated terminal on Linux at 80x24 and 40x10 (`--ascii`): create, preview, edit and delete views, create triggers and indexes, delete triggers, `--readonly` (file unchanged), Esc and Ctrl+C during an index build on 3 million rows, and opening the file after the program was killed there.
 - The review before the release found that Ctrl+C left a half-written change, and that a delete question could open over a filter being typed (sections 17 and 20). Both were fixed and tested again.
 - Cross-compiled for FreeBSD and Windows, but not run there. Not tested: a second writer in WAL mode, a full disk, power loss, and stopping during the search for duplicates.
+
+## 24. Statistics (`stats.go`)
+
+`p` was requested for both programs as "meaningful statistics". SQLite keeps no usage counters, so the dialog shows what helps to decide about `VACUUM`, `ANALYZE` and unneeded indexes. The part about the database stands below every entry, because one file is one database and a second key was not needed. The program only shows the numbers; running `VACUUM` or `ANALYZE` was not asked for.
+
+Sizes come from `dbstat` with `name = ?`, which visits only the pages of that table or index. Both limits (3 seconds) exist because Esc cannot stop these reads. A value that was not reached is shown as unknown instead of an estimate. Automatic indexes are included although the list hides them, because they use space.
+
+"VACUUM would free" is the freelist. The unused space inside pages is shown per table; `VACUUM` frees a part of it that cannot be known in advance, hence "or more".
+
+## 25. Testing done for 0.4.0
+
+- `go test ./...` and `go test -race ./...`: the values of the dialog for tables, indexes on expressions, automatic indexes, views, free pages, before and after `ANALYZE`; the dialog on every kind of entry with `--readonly` at 40x10 and 80x24 (file unchanged byte for byte, screen size exact).
+- The size check found that the frame was 2 cells too wide in terminals narrower than 42 columns; fixed.
+- In a terminal on Linux at 100x24 and 40x10 (`--ascii --readonly`): the statistics of a table.
+- Cross-compiled for Linux, FreeBSD and Windows (amd64); not run on FreeBSD or Windows. Not tested: reaching the time limits on a very large file.

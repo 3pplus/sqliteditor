@@ -43,7 +43,8 @@ func (m model) sidebarWidth() int {
 		tw := width(t.Display()) + width(formatCount(t)) + width(t.tag()) + 6
 		w = maxInt(w, tw)
 	}
-	return clamp(w, minSidebar, minInt(maxSidebar, maxInt(minSidebar, m.width*2/5)))
+	w = clamp(w, minSidebar, minInt(maxSidebar, maxInt(minSidebar, m.width*2/5)))
+	return minInt(w, maxInt(10, m.width-20)) // the grid needs 20 cells
 }
 
 func (m model) gridWidth() int { return maxInt(20, m.width-m.sidebarWidth()) }
@@ -223,6 +224,8 @@ func (m model) mode() string {
 		return "HELP"
 	case dlgDDL:
 		return "DDL"
+	case dlgStats:
+		return "STATISTICS"
 	case dlgSave:
 		return "SAVE"
 	case dlgMultiline:
@@ -341,15 +344,15 @@ func (m model) viewKeyHints() string {
 	case m.focus == focusTables && m.filtering:
 		s = keyHints("type", "filter", gl.ArrowsUD, "move", "enter", "done", "esc", "clear")
 	case m.focus == focusTables && m.readonly:
-		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "/", "filter", "?", "help", "D", "DDL", "tab", "data", "o", "indexes/triggers", "r", "refresh", "q", "quit")
+		s = keyHints(gl.ArrowsUD, "move", "enter", "open", "/", "filter", "?", "help", "D", "DDL", "p", "statistics", "tab", "data", "o", "indexes/triggers", "r", "refresh", "q", "quit")
 	case m.focus == focusTables:
-		s = keyHints("enter", "open", "?", "help", "n", "new table", "v", "view", "i", "index", "t", "trigger", "e", "edit", "x", "delete", "/", "filter", "D", "DDL", "o", "hide", "q", "quit")
+		s = keyHints("enter", "open", "?", "help", "n", "new table", "v", "view", "i", "index", "t", "trigger", "e", "edit", "x", "delete", "/", "filter", "D", "DDL", "p", "statistics", "o", "hide", "q", "quit")
 	case m.readOnlyReason() != "":
-		s = keyHints(gl.Arrows, "move", "/", "search", "s", "sort", "?", "help", "< >", "page", "D", "DDL",
+		s = keyHints(gl.Arrows, "move", "/", "search", "s", "sort", "?", "help", "< >", "page", "D", "DDL", "p", "statistics",
 			"tab", "tables", "z", "zebra", "q", "quit")
 	default:
 		s = keyHints(gl.Arrows, "move", "enter", "edit", "a", "add", "x", "delete", "s", "sort", "/", "search", "?", "help", "< >", "page",
-			"D", "DDL", "tab", "tables", "q", "quit")
+			"D", "DDL", "p", "statistics", "tab", "tables", "q", "quit")
 	}
 	return padLine(s, m.width)
 }
@@ -632,6 +635,8 @@ func (m model) viewDialog() string {
 		return m.viewHelp()
 	case dlgDDL:
 		return m.viewDDL()
+	case dlgStats:
+		return m.viewStats()
 	case dlgSave:
 		return m.viewSave()
 	case dlgMultiline:
@@ -839,6 +844,7 @@ func (m model) helpLines() []string {
 		k("x", "delete view, index or trigger"),
 		k("o", "hide or show indexes and triggers"),
 		k("d D", "show DDL of the entry under the cursor"),
+		k("p", "statistics of the entry and the database"),
 		k(gl.Arrows+" h j k l", "move cell cursor"),
 		k("g G / 0 $", "first/last row, first/last column"),
 		k("pgup pgdn", "one screen up/down"),
@@ -851,6 +857,7 @@ func (m model) helpLines() []string {
 		k("s", "sort by column: up, down, default"),
 		k("r", "reload page"),
 		k("d D", "show DDL (w saves it to a file)"),
+		k("p", "statistics of the table and the database"),
 		k("esc", "clear search, then back to tables"),
 		"--------",
 		h("SPDX-License-Identifier: BSD-2-Clause"),
